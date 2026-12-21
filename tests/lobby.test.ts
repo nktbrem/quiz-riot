@@ -1,0 +1,189 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { LobbyService } from '../src/server/service';
+import { CHARACTERS, CONFIG } from '../src/shared/config';
+import type { Ack, ClientCommand, ServerMessage, Session } from '../src/shared/protocol';
+import { qrMatrix } from '../src/client/qr';
+
+const token = (n:number)=>n.toString(16).padStart(64,'0');
+function setup(){
+  let now=1000, request=0;
+  const service=new LobbyService(()=>now);
+  const connect=(id:string)=>{
+    const messages:ServerMessage[]=[];
+    service.connect(id,m=>messages.push(m));
+    return {
+      id,messages,
+      send(cmd:ClientCommand, requestId=(++request).toString()){
+        messages.length=0;service.handle(id,{...cmd,requestId});
+        const ack=messages.find(m=>m.type==='ack') as Ack;
+        assert.ok(ack);return ack;
+      },
+      state(){const s=[...messages].reverse().find(m=>m.type==='state');assert.ok(s?.type==='state');return s;},
+      disconnect(){service.disconnect(id);}
+    };
+  };
+  const display=connect('display');const created=display.send({type:'create',token:token(99)});assert.ok(created.session);
+  const code=created.session.code;
+  const join=(n:number)=>{const c=connect('p'+n);const ack=c.send({type:'join',code,name:'Player '+n,token:token(n)});return {c,ack};};
+  const advance=(ms:number)=>{now+=ms;service.tick();};
+  const ready=(n:number)=>{
+    const {c,ack}=join(n);assert.equal(ack.ok,true);
+    assert.equal(c.send({type:'select',characterId:CHARACTERS[n-1].id,phaseId:1}).ok,true);return c;
+  };
+  return {service,display,code,join,ready,connect,advance,displaySession:created.session};
+}
+
+test('creates unique room codes and isolates displays and phones',()=>{
+  const s=setup();const second=s.connect('second');
+  const ack=second.send({type:'create',token:token(90)});
+  assert.notEqual(ack.session?.code,s.code);
+  assert.equal(s.join(1).ack.ok,true);
+  assert.equal(s.display.state().room.players.length,1);
+  assert.equal(second.state().room.players.length,0);
+  assert.equal(s.display.state().self,null);
+  assert.ok(!JSON.stringify(s.display.state()).includes(token(1)));
+  assert.equal(s.display.send({type:'select',characterId:'nerd',phaseId:1}).error?.code,'UNAUTHORIZED');
+});
+test('8 player limit, exclusive avatar, duplicate selection idempotent',()=>{
+  const s=setup();
+  const a=s.ready(1),b=s.join(2).c;
+  assert.equal(b.send({type:'select',characterId:'nerd',phaseId:1}).error?.code,'CHARACTER_TAKEN');
+  assert.equal(b.send({type:'select',characterId:'athlete',phaseId:1}).ok,true);
+  for(let n=3;n<=8;n++) s.ready(n);
+  assert.equal(s.join(9).ack.error?.code,'ROOM_FULL');
+  assert.equal(s.display.state().room.players.length,8);
+  assert.equal(s.display.state().room.canStart,true);
+  const v=s.display.state().room.version;
+  a.send({type:'select',characterId:'nerd',phaseId:1});
+  assert.equal(s.display.state().room.version,v);
+});
+test('requires a minimum of two, all connected and all selected',()=>{
+  const s=setup(),a=s.ready(1);
+  assert.equal(a.send({type:'hold.begin',holdId:'h',phaseId:1}).error?.code,'NOT_READY');
+  const b=s.join(2).c;
+  assert.equal(a.send({type:'hold.begin',holdId:'h',phaseId:1}).error?.code,'NOT_READY');
+  b.send({type:'select',characterId:'athlete',phaseId:1});
+  assert.ok(s.display.state().room.canStart);
+  b.disconnect();
+  assert.equal(s.display.state().room.canStart,false);
+});
+test('short, cancelled and changed-roster holds do not start a match',()=>{
+  const s=setup(),a=s.ready(1);s.ready(2);
+  a.send({type:'hold.begin',holdId:'h',phaseId:1});s.advance(1999);
+  assert.equal(a.send({type:'hold.complete',holdId:'h',phaseId:1}).error?.code,'HOLD_TOO_SHORT');
+  a.send({type:'hold.cancel',holdId:'h',phaseId:1});s.advance(1000);
+  assert.equal(a.send({type:'hold.complete',holdId:'h',phaseId:1}).error?.code,'HOLD_EXPIRED');
+  a.send({type:'hold.begin',holdId:'h2',phaseId:1});
+  s.ready(3);s.advance(2000);
+  assert.equal(a.send({type:'hold.complete',holdId:'h2',phaseId:1}).error?.code,'HOLD_EXPIRED');
+  assert.equal(s.display.state().room.phase,'LOBBY');
+});
+test('concurrent starts transition once, deny newcomers, auto-return and replay',()=>{
+  const s=setup(),a=s.ready(1),b=s.ready(2);
+  a.send({type:'hold.begin',holdId:'a',phaseId:1});b.send({type:'hold.begin',holdId:'b',phaseId:1});
+  s.advance(CONFIG.startHoldMs);
+  assert.ok(a.send({type:'hold.complete',holdId:'a',phaseId:1},'complete-once').ok);
+  assert.ok(a.send({type:'hold.complete',holdId:'a',phaseId:1},'complete-once').ok);
+  assert.equal(b.send({type:'hold.complete',holdId:'b',phaseId:1}).error?.code,'INVALID_PHASE');
+  assert.equal(s.display.state().room.partyNumber,1);
+  assert.equal(s.display.state().room.phase,'CATEGORY_VOTE');
+  assert.equal(s.join(3).ack.error?.code,'GAME_RUNNING');
+  s.advance(CONFIG.demoPhaseMs);
+  assert.equal(s.display.state().room.phase,'LOBBY');
+  assert.equal(s.display.state().room.players.length,2);
+  assert.equal(s.display.state().room.players[0].characterId,null);
+  assert.equal(a.send({type:'select',characterId:'nerd',phaseId:3}).ok,true);
+  assert.equal(b.send({type:'select',characterId:'athlete',phaseId:3}).ok,true);
+  a.send({type:'hold.begin',holdId:'c',phaseId:3});s.advance(2000);
+  assert.equal(a.send({type:'hold.complete',holdId:'c',phaseId:3}).ok,true);
+  assert.equal(s.display.state().room.partyNumber,2);
+});
+test('reconnect restores same player and character while lobby and demo phase run',()=>{
+  const s=setup(),a=s.ready(1),b=s.ready(2);const original=a.state().self!.playerId;
+  a.disconnect();
+  const again=s.connect('again');
+  const session:Session={role:'player',code:s.code,token:token(1)};
+  assert.ok(again.send({type:'resume',session}).ok);
+  assert.equal(again.state().self?.playerId,original);
+  assert.equal(again.state().room.players[0].characterId,'nerd');
+  b.send({type:'hold.begin',holdId:'h',phaseId:1});s.advance(2000);
+  b.send({type:'hold.complete',holdId:'h',phaseId:1});again.disconnect();s.advance(3000);
+  const inGame=s.connect('ingame');
+  assert.ok(inGame.send({type:'resume',session}).ok);
+  assert.equal(inGame.state().room.phase,'CATEGORY_VOTE');
+  assert.equal(inGame.state().self?.playerId,original);
+  assert.equal(inGame.state().room.deadline!-inGame.state().room.serverTime,7000);
+});
+test('explicit leave and grace expiry free reserved characters',()=>{
+  const s=setup(),a=s.ready(1),b=s.ready(2);
+  a.disconnect();s.advance(CONFIG.lobbyReconnectGraceMs-1);assert.equal(s.display.state().room.players.length,2);
+  s.advance(1);assert.equal(s.display.state().room.players.length,1);
+  assert.ok(b.send({type:'select',characterId:'nerd',phaseId:1}).ok);
+  assert.ok(b.send({type:'leave'}).ok);
+  assert.equal(s.display.state().room.players.length,0);
+  const expired=s.connect('expired');
+  assert.equal(expired.send({type:'resume',session:{role:'player',code:s.code,token:token(1)}}).error?.code,'SESSION_EXPIRED');
+});
+test('lost join acknowledgement and duplicated identity do not duplicate players',()=>{
+  const s=setup(),a=s.ready(1),old=a.state().self?.playerId;
+  const c=s.connect('replayed');
+  assert.ok(c.send({type:'join',code:s.code,name:'Different name',token:token(1)}).ok);
+  assert.equal(c.state().self?.playerId,old);
+  assert.equal(c.state().room.players.length,1);
+  assert.equal(c.state().room.players[0].name,'Player 1');
+  assert.equal(a.send({type:'select',characterId:'athlete',phaseId:1}).error?.code,'UNAUTHORIZED');
+  a.disconnect();assert.ok(c.state().room.players[0].connected);
+});
+test('display reload recovers same room; invalid sessions and room codes rejected',()=>{
+  const s=setup();s.ready(1);s.display.disconnect();
+  const d=s.connect('display-reload');
+  assert.ok(d.send({type:'resume',session:s.displaySession}).ok);
+  assert.equal(d.state().room.code,s.code);
+  assert.equal(d.state().room.players.length,1);
+  const other=s.connect('other');
+  assert.equal(other.send({type:'resume',session:{role:'display',code:s.code,token:token(12)}}).error?.code,'SESSION_EXPIRED');
+  assert.equal(other.send({type:'join',code:'0000',name:'X',token:token(12)}).error?.code,'BAD_REQUEST');
+});
+test('offline player in demo does not prevent automatic return',()=>{
+  const s=setup(),a=s.ready(1),b=s.ready(2);
+  a.send({type:'hold.begin',holdId:'h',phaseId:1});s.advance(2000);a.send({type:'hold.complete',holdId:'h',phaseId:1});
+  b.disconnect();s.advance(CONFIG.demoPhaseMs);
+  assert.equal(s.display.state().room.phase,'LOBBY');
+  assert.equal(s.display.state().room.players.length,2);
+});
+test('QR v4-L builds 33x33 matrix for typical LAN URL and rejects excessive length',()=>{
+  const matrix=qrMatrix('http://192.168.1.153:3000/play?code=ABCD');
+  assert.equal(matrix.length,33);assert.ok(matrix.every(row=>row.length===33));
+  assert.equal(matrix[0][0],true);assert.equal(matrix[1][1],false);assert.equal(matrix[3][3],true);
+  assert.throws(()=>qrMatrix('x'.repeat(79)));
+});
+
+test('QR encoded stream has original payload and valid Reed–Solomon syndromes',()=>{
+  const text='http://192.168.1.153:3000/play?code=ABCD';
+  const m=qrMatrix(text);
+  // Independently identify function modules by rectangular regions.
+  const isFunction=(x:number,y:number)=>
+    (x<=8&&y<=8)||(x>=25&&y<=8)||(x<=8&&y>=25)||
+    x===6||y===6||(x>=24&&x<=28&&y>=24&&y<=28);
+  const stream:number[]=[];
+  for(let col=32;col>0;col-=2){
+    if(col===6)col--;
+    const fromBottom=[32,28,24,20,16,12,8,3].includes(col);
+    for(let i=0;i<33;i++){
+      const y=fromBottom?32-i:i;
+      for(const x of [col,col-1])if(!isFunction(x,y))
+        stream.push(Number(m[y][x])^Number((x+y)%2===0));
+    }
+  }
+  assert.equal(stream.length,807);
+  const read=(offset:number,n:number)=>stream.slice(offset,offset+n).reduce((a,b)=>a*2+b,0);
+  assert.equal(read(0,4),4);assert.equal(read(4,8),text.length);
+  assert.equal(String.fromCharCode(...Array.from({length:text.length},(_,i)=>read(12+i*8,8))),text);
+  const codewords=Array.from({length:100},(_,i)=>read(i*8,8));
+  // Evaluate the block at alpha^0 .. alpha^19 with logarithm/exponent tables.
+  const exps:number[]=[],logs:number[]=[];let v=1;
+  for(let i=0;i<255;i++){exps.push(v);logs[v]=i;v*=2;if(v>=256)v^=0x11d;}
+  const multiply=(a:number,b:number)=>a&&b?exps[(logs[a]+logs[b])%255]:0;
+  for(let i=0;i<20;i++)assert.equal(codewords.reduce((acc,b)=>multiply(acc,exps[i])^b,0),0);
+});
