@@ -4,6 +4,7 @@ import { CHARACTERS, CONFIG, type CharacterId } from '../shared/config';
 import type { PlayerView, RoomView } from '../shared/protocol';
 import { id, useConnection } from './connection';
 import { qrMatrix } from './qr';
+import { categoryFrame } from './categoryResult';
 import './style.css';
 
 type Connection = ReturnType<typeof useConnection>;
@@ -62,8 +63,8 @@ function TV() {
       {info&&info.origins.length>1&&<label>Сетевой адрес<select value={origin} onChange={e=>setOrigin(e.target.value)}>{info.origins.map(a=><option key={a}>{a}</option>)}</select></label>}
       <p className="muted">Телефоны и ноутбук должны быть в одной Wi-Fi сети.</p></section>
       <section className="panel players-panel"><h2>Игроки</h2><div className="tv-roster">{Array.from({length:CONFIG.maxPlayers},(_,i)=><PlayerTile key={r.players[i]?.id??i} p={r.players[i]}/>)}</div>
-      <div className={'start-hint '+(r.canStart?'ready':'')}><strong>{r.canStart?'Все готовы!':r.startBlock}</strong><p>{r.canStart?'Любой игрок удерживает «Старт» на телефоне 2 секунды.':'Выберите персонажей на смартфонах.'}</p></div></section>
-    </div>:<section className="panel phase-screen"><h2>Партия {r.partyNumber} началась!</h2><p>Следующая фаза — выбор категории (пока тестовый экран).</p><div className="countdown"><Countdown room={r}/></div><p>Автоматический возврат в лобби</p><div className="small-roster">{r.players.map(p=><div key={p.id}><Avatar cid={p.characterId}/><p>{p.name}</p></div>)}</div></section>}
+      <div className={'start-hint '+(r.canStart?'ready':'')}><strong>{r.canStart?'Все готовы!':r.startBlock}</strong><p>{r.canStart?'Два игрока должны удерживать «Старт» на телефонах по 2 секунды.':'Выберите персонажей на смартфонах.'}</p></div></section>
+    </div>:<QuestionScreen c={c}/>}
   </main>;
 }
 function PlayerTile({p}:{p?:PlayerView}) {
@@ -91,9 +92,8 @@ function HoldButton({c,room}:{c:Connection;room:RoomView}) {
       setHolding(true);
       a.timer=window.setTimeout(async()=>{
         if(active.current!==a)return;
-        active.current=null;setHolding(false);
         try{await c.act({type:'hold.complete',holdId:a.holdId,phaseId:a.phaseId});}
-        catch(e){c.reportError((e as Error).message);}
+        catch(e){cancel();c.reportError((e as Error).message);}
       },CONFIG.startHoldMs);
     }catch(e){if(active.current===a){active.current=null;setHolding(false);c.reportError((e as Error).message);}}
   }
@@ -148,9 +148,110 @@ function Mobile() {
         </button>;
       })}</div></section>
       <section className="panel mobile-roster"><h2>В комнате</h2>{r.players.map(p=><div key={p.id}><span>{p.name}{p.id===self.id?' (вы)':''}</span><small>{!p.connected?'Нет связи':p.characterId?'Готов':'Выбирает'}</small></div>)}</section>
-      <div className="mobile-start"><p>{r.canStart?'Можно начинать':r.startBlock}</p><HoldButton c={c} room={r}/></div>
-    </>:<section className="panel phase-screen"><Avatar cid={self.characterId}/><h2>Партия началась!</h2><p>Проверяем синхронизацию. Выбор категории будет на следующем этапе.</p><div className="countdown"><Countdown room={r}/></div><p>Возврат в лобби автоматически.</p></section>}
+      <div className="mobile-start"><p>{r.canStart?'Для старта нужны два игрока: удерживайте кнопку вместе':r.startBlock}</p><HoldButton c={c} room={r}/></div>
+    </>:<QuestionScreen c={c} mobile/>}
   </main>;
+}
+function CategoryScreen({c,mobile}:{c:Connection;mobile:boolean}) {
+  const room=c.room!;
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  async function choose(category:string) {
+    setBusy(true);
+    setError('');
+    try {
+      await c.act({type:'vote',phaseId:room.phaseId,category});
+    } catch(e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+  return <section className="panel question-screen">
+    <div className="question-top"><strong>Голосование</strong>
+      <span className="question-timer"><Countdown room={room}/> с</span>
+    </div>
+    <h2>Выберите категорию</h2>
+    <p role="status">Проголосовали {room.voteCount} из {room.players.length}</p>
+    <progress className="vote-progress" aria-label="Проголосовали" value={room.voteCount} max={room.players.length}/>
+    <div className="category-grid">{room.categories.map(({name})=>{
+      const selected=name===c.vote;
+      const content=<><strong>{name}</strong>{selected&&<small>✓ Ваш голос</small>}</>;
+      const style='answer-option category'+(selected?' chosen':'');
+      return mobile ? <button key={name} className={style} aria-current={selected?'true':undefined} disabled={busy||!!c.vote||c.status!=='online'}
+        onClick={()=>void choose(name)}>{content}</button>
+        : <div key={name} className={style}>{content}</div>;
+    })}</div>
+    <p>{!mobile?'Голосуйте на телефонах.':c.vote?'Голос принят. Ждём остальных игроков.':'У вас один голос. Изменить его нельзя.'}</p>
+    {error&&!c.vote&&<p role="alert" className="error">{error}</p>}
+  </section>;
+}
+
+function CategoryResult({room}:{room:RoomView}) {
+  const initial=(room.deadline??room.serverTime)-room.serverTime;
+  const [remaining,setRemaining]=useState(initial);
+  useEffect(()=>{
+    const end=performance.now()+initial;
+    const update=()=>setRemaining(end-performance.now());
+    update();
+    const timer=setInterval(update,40);
+    return ()=>clearInterval(timer);
+  },[initial]);
+  const {leaders,drawing,active}=categoryFrame(room,remaining);
+  const reason=!room.voteCount?'Никто не проголосовал':leaders.length>1?'Ничья':'По итогам голосования';
+  return <section className="panel question-screen category-result">
+    <div className="question-top"><strong>{reason}</strong>
+      <span className="question-timer"><Countdown room={room}/> с</span>
+    </div>
+    <h2 role="status">{drawing?'Тянем жребий…':'Тема вопроса — '+active}</h2>
+    <div className="category-grid">{room.categories.map(({name,votes})=>{
+      const selected=name===active;
+      const style=selected?(drawing?' drawing':' chosen'):leaders.includes(name)?'':' eliminated';
+      return <div key={name} className={'answer-option category'+style}>
+        <strong>{selected&&!drawing?'✓ ':''}{name}</strong>
+        <small>Голосов — {votes}</small>
+      </div>;
+    })}</div>
+    <p>{drawing?(room.voteCount?'Выбираем среди тем с равным числом голосов.':'Выбираем из всех тем.'):
+      leaders.length>1?'Тему определил жребий. Сейчас появится вопрос.':'Эта тема набрала больше всего голосов.'}</p>
+  </section>;
+}
+
+function QuestionScreen({c,mobile=false}:{c:Connection;mobile?:boolean}) {
+  const r=c.room!;
+  const q=r.question;
+  const [busy,setBusy]=useState(false);
+  if(r.phase==='CATEGORY_VOTE')
+    return <CategoryScreen key={r.phaseId} c={c} mobile={mobile}/>;
+  if(r.phase==='CATEGORY_RESULT'||(!q&&r.votedCategory))
+    return <CategoryResult key={r.phaseId} room={r}/>;
+  if(!q)return <section className="panel" role="status">Ждём вопрос…</section>;
+  const revealed=r.phase==='ANSWER_REVEAL'||r.phase==='SCORE';
+  const self=r.players.find(p=>p.id===c.playerId);
+  const result=r.results.find(p=>p.playerId===c.playerId);
+  const labels={LOBBY:'Лобби',QUESTION_READ:'Прочитайте вопрос',QUESTION_ANSWER:'Выберите ответ',ANSWER_REVEAL:'Правильный ответ',SCORE:'Итоги вопроса'};
+  async function answer(option:number){
+    if(busy)return;
+    setBusy(true);
+    try{await c.act({type:'answer',phaseId:r.phaseId,questionId:q!.id,option});}
+    catch(e){c.reportError((e as Error).message);}finally{setBusy(false);}
+  }
+  return <section className="panel question-screen">
+    <div className="question-top"><strong>{q.category} · {labels[r.phase]}</strong><span className="question-timer" aria-label="Осталось секунд"><Countdown room={r}/></span></div>
+    {r.phase!=='SCORE'?<>
+      <h2>{q.text}</h2>
+      {r.phase==='QUESTION_READ'?<p>Прочитайте вопрос. Варианты появятся через несколько секунд.</p>:<div className="answer-grid">{q.options.map((option,i)=>{
+        const selected=mobile&&c.answer===i;
+        const correct=revealed&&q.correctOption===i;
+        const label=String.fromCharCode(65+i);
+        return mobile&&!revealed?<button key={i} className={'answer-option '+(selected?'chosen':'')} disabled={busy||c.status!=='online'||self?.answered} aria-pressed={selected} onClick={()=>void answer(i)}><b>{label}</b> {option}{selected?' · Ваш ответ':''}</button>:<div key={i} className={'answer-option '+(correct?'correct ':'')+(selected?'chosen':'')}><b>{label}</b> {option}{correct?' · Верно':''}{selected?' · Ваш ответ':''}</div>;
+      })}</div>}
+      {r.phase==='QUESTION_ANSWER'&&<p role="status">{mobile?(self?.answered?'Ответ принят. Ждём остальных игроков.':'Выбор окончательный: изменить ответ нельзя.'):`Ответили ${r.players.filter(p=>p.answered).length} из ${r.players.length}`}</p>}
+      {revealed&&<><p>{q.explanation}</p>{mobile&&result&&<p className="personal-result" role="status">{result.option===null?'Вы не успели ответить':result.correct?'Верно!':'Неверный ответ'} · +{result.points} очков</p>}</>}
+    </>:<><h2>Таблица очков</h2><p>За правильный ответ — 100 очков и до 50 за скорость.</p></>}
+    {revealed&&<ol className="score-list">{[...r.players].sort((a,b)=>b.score-a.score||a.name.localeCompare(b.name)).map(p=>{
+      const a=r.results.find(v=>v.playerId===p.id);
+      return <li key={p.id}><Avatar cid={p.characterId}/><div><strong>{p.name}{p.id===c.playerId?' (вы)':''}</strong><small>{a?.option==null?'Нет ответа':`${String.fromCharCode(65+a.option)} · ${a.correct?'Верно':'Неверно'}`} · +{a?.points??0}</small></div><b>{p.score}</b></li>;
+    })}</ol>}
+    {r.phase==='SCORE'&&<p>Скоро вернёмся в лобби. Можно будет сыграть следующий вопрос.</p>}
+  </section>;
 }
 function Home(){return <main className="welcome"><h1>Quiz Game</h1><p>Викторина для компании</p><a className="primary big" href="/tv">Создать комнату · TV</a><a className="secondary big" href="/play">Войти · смартфон</a></main>;}
 createRoot(document.getElementById('root')!).render(location.pathname==='/tv'?<TV/>:location.pathname==='/play'?<Mobile/>:<Home/>);

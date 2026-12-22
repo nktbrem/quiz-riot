@@ -95,6 +95,11 @@ export class LobbyService {
             else if (msg.type === 'hold.complete') affected.completeHold(pid,msg.holdId,msg.phaseId,this.now());
             else affected.cancelHold(pid,msg.holdId);
             break;
+          case 'vote':
+            affected.vote(pid,msg.category,msg.phaseId,this.now()); break;
+          case 'answer':
+            if (!Number.isInteger(msg.phaseId) || typeof msg.questionId !== 'string') throw new RuleError('BAD_REQUEST','Некорректный ответ');
+            affected.answer(pid,msg.questionId,msg.option,msg.phaseId,this.now()); break;
           case 'leave': affected.leave(pid); conn.binding = undefined; break;
           default: throw new RuleError('BAD_REQUEST','Неизвестное действие');
         }
@@ -142,7 +147,7 @@ export class LobbyService {
     for (const conn of this.connections.values()) {
       const binding = conn.binding;
       if (binding?.session.code !== room.code) continue;
-      conn.send({type:'state',room:publicView,self:binding.playerId ? {playerId:binding.playerId} : null});
+      conn.send({type:'state',room:publicView,self:binding.playerId ? {playerId:binding.playerId, answer:room.privateAnswer(binding.playerId), vote:room.privateVote(binding.playerId)} : null});
     }
   }
 }

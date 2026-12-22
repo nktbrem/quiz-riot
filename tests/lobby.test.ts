@@ -1,3 +1,4 @@
+import { categoryFrame } from '../src/client/categoryResult';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LobbyService } from '../src/server/service';
@@ -85,21 +86,24 @@ test('concurrent starts transition once, deny newcomers, auto-return and replay'
   s.advance(CONFIG.startHoldMs);
   assert.ok(a.send({type:'hold.complete',holdId:'a',phaseId:1},'complete-once').ok);
   assert.ok(a.send({type:'hold.complete',holdId:'a',phaseId:1},'complete-once').ok);
-  assert.equal(b.send({type:'hold.complete',holdId:'b',phaseId:1}).error?.code,'INVALID_PHASE');
+  assert.equal(s.display.state().room.phase,'LOBBY');
+  assert.ok(b.send({type:'hold.complete',holdId:'b',phaseId:1}).ok);
+  assert.equal(a.send({type:'hold.complete',holdId:'a',phaseId:1}).error?.code,'INVALID_PHASE');
   assert.equal(s.display.state().room.partyNumber,1);
   assert.equal(s.display.state().room.phase,'CATEGORY_VOTE');
   assert.equal(s.join(3).ack.error?.code,'GAME_RUNNING');
-  s.advance(CONFIG.demoPhaseMs);
+  s.advance((CONFIG.categoryVoteMs+CONFIG.categoryDrawMs+CONFIG.categoryResultMs+CONFIG.questionReadMs+CONFIG.questionAnswerMs+CONFIG.answerRevealMs+CONFIG.scoreMs));
   assert.equal(s.display.state().room.phase,'LOBBY');
   assert.equal(s.display.state().room.players.length,2);
   assert.equal(s.display.state().room.players[0].characterId,null);
-  assert.equal(a.send({type:'select',characterId:'nerd',phaseId:3}).ok,true);
-  assert.equal(b.send({type:'select',characterId:'athlete',phaseId:3}).ok,true);
-  a.send({type:'hold.begin',holdId:'c',phaseId:3});s.advance(2000);
-  assert.equal(a.send({type:'hold.complete',holdId:'c',phaseId:3}).ok,true);
+  assert.equal(a.send({type:'select',characterId:'nerd',phaseId:8}).ok,true);
+  assert.equal(b.send({type:'select',characterId:'athlete',phaseId:8}).ok,true);
+  a.send({type:'hold.begin',holdId:'c',phaseId:8});b.send({type:'hold.begin',holdId:'d',phaseId:8});s.advance(2000);
+  assert.equal(a.send({type:'hold.complete',holdId:'c',phaseId:8}).ok,true);
+  assert.equal(b.send({type:'hold.complete',holdId:'d',phaseId:8}).ok,true);
   assert.equal(s.display.state().room.partyNumber,2);
 });
-test('reconnect restores same player and character while lobby and demo phase run',()=>{
+test('reconnect restores same player and character while lobby and question phase run',()=>{
   const s=setup(),a=s.ready(1),b=s.ready(2);const original=a.state().self!.playerId;
   a.disconnect();
   const again=s.connect('again');
@@ -107,13 +111,15 @@ test('reconnect restores same player and character while lobby and demo phase ru
   assert.ok(again.send({type:'resume',session}).ok);
   assert.equal(again.state().self?.playerId,original);
   assert.equal(again.state().room.players[0].characterId,'nerd');
+  again.send({type:'hold.begin',holdId:'a',phaseId:1});
   b.send({type:'hold.begin',holdId:'h',phaseId:1});s.advance(2000);
+  again.send({type:'hold.complete',holdId:'a',phaseId:1});
   b.send({type:'hold.complete',holdId:'h',phaseId:1});again.disconnect();s.advance(3000);
   const inGame=s.connect('ingame');
   assert.ok(inGame.send({type:'resume',session}).ok);
   assert.equal(inGame.state().room.phase,'CATEGORY_VOTE');
   assert.equal(inGame.state().self?.playerId,original);
-  assert.equal(inGame.state().room.deadline!-inGame.state().room.serverTime,7000);
+  assert.equal(inGame.state().room.deadline!-inGame.state().room.serverTime,CONFIG.categoryVoteMs-3000);
 });
 test('explicit leave and grace expiry free reserved characters',()=>{
   const s=setup(),a=s.ready(1),b=s.ready(2);
@@ -145,10 +151,11 @@ test('display reload recovers same room; invalid sessions and room codes rejecte
   assert.equal(other.send({type:'resume',session:{role:'display',code:s.code,token:token(12)}}).error?.code,'SESSION_EXPIRED');
   assert.equal(other.send({type:'join',code:'0000',name:'X',token:token(12)}).error?.code,'BAD_REQUEST');
 });
-test('offline player in demo does not prevent automatic return',()=>{
+test('offline player during question does not prevent automatic return',()=>{
   const s=setup(),a=s.ready(1),b=s.ready(2);
-  a.send({type:'hold.begin',holdId:'h',phaseId:1});s.advance(2000);a.send({type:'hold.complete',holdId:'h',phaseId:1});
-  b.disconnect();s.advance(CONFIG.demoPhaseMs);
+  a.send({type:'hold.begin',holdId:'h',phaseId:1});b.send({type:'hold.begin',holdId:'b',phaseId:1});
+  s.advance(2000);a.send({type:'hold.complete',holdId:'h',phaseId:1});b.send({type:'hold.complete',holdId:'b',phaseId:1});
+  b.disconnect();s.advance((CONFIG.categoryVoteMs+CONFIG.categoryDrawMs+CONFIG.categoryResultMs+CONFIG.questionReadMs+CONFIG.questionAnswerMs+CONFIG.answerRevealMs+CONFIG.scoreMs));
   assert.equal(s.display.state().room.phase,'LOBBY');
   assert.equal(s.display.state().room.players.length,2);
 });
@@ -186,4 +193,191 @@ test('QR encoded stream has original payload and valid Reed–Solomon syndromes'
   for(let i=0;i<255;i++){exps.push(v);logs[v]=i;v*=2;if(v>=256)v^=0x11d;}
   const multiply=(a:number,b:number)=>a&&b?exps[(logs[a]+logs[b])%255]:0;
   for(let i=0;i<20;i++)assert.equal(codewords.reduce((acc,b)=>multiply(acc,exps[i])^b,0),0);
+});
+
+test('requires two distinct completed holds still active at the same time',()=>{
+  const s=setup(),a=s.ready(1),b=s.ready(2);
+  a.send({type:'hold.begin',holdId:'a',phaseId:1});s.advance(2000);
+  assert.ok(a.send({type:'hold.complete',holdId:'a',phaseId:1}).ok);
+  assert.ok(a.send({type:'hold.complete',holdId:'a',phaseId:1}).ok);
+  assert.equal(s.display.state().room.phase,'LOBBY');
+  b.send({type:'hold.begin',holdId:'b',phaseId:1});s.advance(1999);
+  assert.equal(b.send({type:'hold.complete',holdId:'b',phaseId:1}).error?.code,'HOLD_TOO_SHORT');
+  a.send({type:'hold.cancel',holdId:'a',phaseId:1});s.advance(1);
+  assert.ok(b.send({type:'hold.complete',holdId:'b',phaseId:1}).ok);
+  assert.equal(s.display.state().room.phase,'LOBBY');
+  a.send({type:'hold.begin',holdId:'new',phaseId:1});s.advance(2000);
+  assert.ok(a.send({type:'hold.complete',holdId:'new',phaseId:1}).ok);
+  assert.equal(s.display.state().room.phase,'CATEGORY_VOTE');
+  assert.equal(s.display.state().room.partyNumber,1);
+});
+
+function startVote(s:ReturnType<typeof setup>) {
+  const a=s.ready(1),b=s.ready(2);
+  a.send({type:'hold.begin',holdId:'a',phaseId:1});
+  b.send({type:'hold.begin',holdId:'b',phaseId:1});
+  s.advance(CONFIG.startHoldMs);
+  a.send({type:'hold.complete',holdId:'a',phaseId:1});
+  b.send({type:'hold.complete',holdId:'b',phaseId:1});
+  return {a,b};
+}
+function startQuestion(s:ReturnType<typeof setup>) {
+  const {a,b}=startVote(s);
+  for(const player of [a,b]) assert.ok(player.send({type:'vote',phaseId:2,category:'Космос'}).ok);
+  s.advance(CONFIG.categoryResultMs);
+  const questionId=s.display.state().room.question!.id;
+  return {a,b,questionId};
+}
+test('answers stay private, immutable, resume correctly and score once on early reveal',()=>{
+  const s=setup(),{a,b,questionId}=startQuestion(s);
+  assert.equal(s.display.state().room.question!.correctOption,null);
+  assert.equal(a.send({type:'answer',phaseId:4,questionId,option:1}).error?.code,'INVALID_PHASE');
+  s.advance(CONFIG.questionReadMs);
+  assert.equal(a.send({type:'answer',phaseId:5,questionId,option:4}).error?.code,'BAD_REQUEST');
+  assert.equal(a.send({type:'answer',phaseId:5,questionId:'stale',option:1}).error?.code,'INVALID_PHASE');
+  assert.ok(a.send({type:'answer',phaseId:5,questionId,option:1},'answer-once').ok);
+  assert.ok(a.send({type:'answer',phaseId:5,questionId,option:1},'answer-once').ok);
+  assert.ok(a.send({type:'answer',phaseId:5,questionId,option:1}).ok);
+  assert.equal(a.state().self!.answer,1);
+  assert.equal(b.state().self!.answer,null);
+  assert.equal(s.display.state().self,null);
+  assert.deepEqual(s.display.state().room.results,[]);
+  assert.equal(s.display.state().room.players[0].score,0);
+  assert.equal(a.send({type:'answer',phaseId:5,questionId,option:0}).error?.code,'ALREADY_ANSWERED');
+  a.disconnect();const resumed=s.connect('answer-resume');
+  resumed.send({type:'resume',session:{role:'player',code:s.code,token:token(1)}});
+  assert.equal(resumed.state().self!.answer,1);
+  assert.ok(resumed.state().room.players[0].answered);
+  s.advance(10000);
+  b.send({type:'answer',phaseId:5,questionId,option:0});
+  const revealed=s.display.state().room;
+  assert.equal(revealed.phase,'ANSWER_REVEAL');
+  assert.equal(revealed.question!.correctOption,1);
+  assert.equal(revealed.players[0].score,150);
+  assert.equal(revealed.players[1].score,0);
+  assert.equal(revealed.results[1].correct,false);
+  assert.equal(b.send({type:'answer',phaseId:5,questionId,option:1}).error?.code,'INVALID_PHASE');
+  s.advance(CONFIG.answerRevealMs);
+  assert.equal(s.display.state().room.phase,'SCORE');
+  assert.equal(s.display.state().room.players[0].score,150);
+  s.advance(CONFIG.scoreMs);
+  assert.equal(s.display.state().room.phase,'LOBBY');
+  assert.equal(s.display.state().room.question,null);
+  assert.equal(resumed.state().self!.answer,null);
+});
+test('server deadline rejects late answers and scores speed bonus and skipped players',()=>{
+  const s=setup(),{a,b,questionId}=startQuestion(s);
+  s.advance(CONFIG.questionReadMs+10000);
+  a.send({type:'answer',phaseId:5,questionId,option:1});
+  b.disconnect();
+  s.advance(10000);
+  assert.equal(s.display.state().room.phase,'ANSWER_REVEAL');
+  assert.equal(s.display.state().room.players[0].score,125);
+  assert.equal(s.display.state().room.results[1].option,null);
+  assert.equal(s.display.state().room.results[1].points,0);
+  const resumed=s.connect('late');
+  resumed.send({type:'resume',session:{role:'player',code:s.code,token:token(2)}});
+  assert.equal(resumed.send({type:'answer',phaseId:5,questionId,option:1}).error?.code,'INVALID_PHASE');
+  s.advance(CONFIG.answerRevealMs+CONFIG.scoreMs);
+  assert.equal(s.display.state().room.phase,'LOBBY');
+});
+
+test('answer exactly at deadline is rejected and unanswered players receive zero',()=>{
+  const s=setup(),{a,questionId}=startQuestion(s);
+  s.advance(CONFIG.questionReadMs+CONFIG.questionAnswerMs);
+  assert.equal(a.send({type:'answer',phaseId:5,questionId,option:1}).error?.code,'INVALID_PHASE');
+  assert.ok(s.display.state().room.results.every(r=>r.option===null&&r.points===0));
+});
+test('new party resets scores and answers and rotates the question',()=>{
+  const s=setup(),{a,b,questionId}=startQuestion(s);
+  s.advance(CONFIG.questionReadMs);
+  a.send({type:'answer',phaseId:5,questionId,option:1});
+  b.send({type:'answer',phaseId:5,questionId,option:1});
+  s.advance(CONFIG.answerRevealMs+CONFIG.scoreMs);
+  a.send({type:'select',characterId:'nerd',phaseId:8});
+  b.send({type:'select',characterId:'athlete',phaseId:8});
+  a.send({type:'hold.begin',holdId:'next-a',phaseId:8});
+  b.send({type:'hold.begin',holdId:'next-b',phaseId:8});s.advance(2000);
+  a.send({type:'hold.complete',holdId:'next-a',phaseId:8});
+  b.send({type:'hold.complete',holdId:'next-b',phaseId:8});
+  for(const player of [a,b]) player.send({type:'vote',phaseId:9,category:'Космос'});
+  s.advance(CONFIG.categoryResultMs);
+  const room=s.display.state().room;
+  assert.equal(room.phase,'QUESTION_READ');
+  assert.notEqual(room.question!.id,questionId);
+  assert.ok(room.players.every(p=>p.score===0&&!p.answered));
+  assert.equal(a.state().self!.answer,null);
+});
+
+test('private vote survives reconnect, majority determines the question at timeout',()=>{
+  const s=setup(),{a,b}=startVote(s);
+  const vote={type:'vote',phaseId:2,category:'Животные'} as const;
+  assert.equal(s.display.send(vote).error?.code,'UNAUTHORIZED');
+  assert.equal(a.send({...vote,category:'fake'}).error?.code,'BAD_REQUEST');
+  assert.ok(a.send(vote).ok);
+  assert.equal(a.state().self?.vote,vote.category);
+  assert.equal(b.state().self?.vote,null);
+  assert.ok(s.display.state().room.categories.every(c=>c.votes===null));
+  assert.equal(s.display.state().room.question,null);
+  a.disconnect();
+  const back=s.connect('back');
+  back.send({type:'resume',session:{role:'player',code:s.code,token:token(1)}});
+  assert.equal(back.state().self?.vote,vote.category);
+  assert.equal(back.send({...vote,category:'Космос'}).error?.code,'ALREADY_VOTED');
+  s.advance(CONFIG.categoryVoteMs);
+  assert.equal(b.send(vote).error?.code,'INVALID_PHASE');
+  assert.equal(s.display.state().room.votedCategory,vote.category);
+  const room=s.display.state().room;
+  assert.equal(room.phase,'CATEGORY_RESULT');
+  assert.equal(room.deadline,room.serverTime+CONFIG.categoryResultMs);
+  assert.equal(categoryFrame(room,CONFIG.categoryResultMs).active,vote.category);
+  s.advance(CONFIG.categoryResultMs);
+  assert.equal(s.display.state().room.question?.category,vote.category);
+});
+
+function checkDraw(s:ReturnType<typeof setup>, candidates:string[]){
+  const room=s.display.state().room;
+  assert.equal(room.phase,'CATEGORY_RESULT');
+  assert.equal(room.question,null);
+  const duration=CONFIG.categoryDrawMs+CONFIG.categoryResultMs;
+  assert.equal(room.deadline,room.serverTime+duration);
+  const seen=new Set<string|null>();
+  for(let left=duration;left>CONFIG.categoryResultMs;left-=40){
+    const frame=categoryFrame(room,left);
+    assert.ok(frame.drawing);
+    seen.add(frame.active);
+  }
+  assert.deepEqual(seen,new Set(candidates));
+  s.advance(CONFIG.categoryDrawMs);
+  const back=s.connect('returning');
+  back.send({type:'resume',session:s.displaySession});
+  const resumed=back.state().room;
+  const final=categoryFrame(resumed,resumed.deadline!-resumed.serverTime);
+  assert.equal(final.drawing,false);
+  assert.equal(final.active,room.votedCategory);
+  s.advance(CONFIG.categoryResultMs);
+  const read=back.state().room;
+  assert.equal(read.phase,'QUESTION_READ');
+  assert.equal(read.question?.category,final.active);
+  assert.equal(read.deadline,read.serverTime+CONFIG.questionReadMs);
+}
+
+test('tie cycles only through leaders and holds the winning category before reading',()=>{
+  const s=setup(),{a,b}=startVote(s);
+  a.send({type:'vote',phaseId:2,category:'Космос'});
+  b.send({type:'vote',phaseId:2,category:'Животные'});
+  assert.equal(b.send({type:'vote',phaseId:2,category:'Математика'}).error?.code,'INVALID_PHASE');
+  checkDraw(s,['Космос','Животные']);
+  s.advance(CONFIG.questionReadMs+CONFIG.questionAnswerMs+CONFIG.answerRevealMs+CONFIG.scoreMs);
+  assert.equal(b.state().room.votedCategory,null);
+  assert.equal(b.state().room.voteCount,0);
+});
+
+test('no votes draws from every category at the deadline',()=>{
+  const s=setup();
+  startVote(s);
+  s.advance(CONFIG.categoryVoteMs);
+  const room=s.display.state().room;
+  assert.ok(room.categories.every(c=>c.votes===0));
+  checkDraw(s,room.categories.map(c=>c.name));
 });

@@ -6,7 +6,7 @@ export function id() {
   return Array.from(b,x=>x.toString(16).padStart(2,'0')).join('');
 }
 type Status = 'connecting' | 'online' | 'offline' | 'replaced';
-type View = { status:Status; room:RoomView|null; playerId:string|null; session:Session|null; error:string };
+type View = { status:Status; room:RoomView|null; playerId:string|null; answer:number|null; vote:string|null; session:Session|null; error:string };
 const storage = {
   read(key:string):Session|null { try {return JSON.parse(localStorage.getItem(key) ?? 'null');} catch{return null;} },
   set(key:string,value:Session|null) { try {if(value)localStorage.setItem(key,JSON.stringify(value));else localStorage.removeItem(key);}catch{} },
@@ -19,7 +19,7 @@ export function useConnection(role:'display'|'player', initialCode:string) {
   const sessionRef=useRef<Session|null>(initial);
   const wsRef=useRef<WebSocket|null>(null);
   const pending=useRef(new Map<string,{resolve:(v:Ack)=>void;reject:(e:Error)=>void;timeout:number}>());
-  const [view,setView]=useState<View>({status:'connecting',room:null,playerId:null,session:initial,error:''});
+  const [view,setView]=useState<View>({status:'connecting',room:null,playerId:null,answer:null,vote:null,session:initial,error:''});
   const stopped=useRef(false);
   const error=(message:string)=>setView(v=>({...v,error:message}));
   function saveSession(session:Session|null) {
@@ -36,7 +36,7 @@ export function useConnection(role:'display'|'player', initialCode:string) {
     });
   }
   function clearSession() {
-    saveSession(null);setView(v=>({...v,room:null,playerId:null,error:''}));
+    saveSession(null);setView(v=>({...v,room:null,playerId:null,answer:null,vote:null,error:''}));
   }
   useEffect(()=>{
     let active=true, retry:number|undefined, delay=400;
@@ -68,7 +68,7 @@ export function useConnection(role:'display'|'player', initialCode:string) {
           const p=pending.current.get(msg.requestId);
           if(p){clearTimeout(p.timeout);pending.current.delete(msg.requestId);p.resolve(msg);}
         }else if(msg.type==='state'){
-          setView(v=>({...v, room:msg.room, playerId:msg.self?.playerId??null}));
+          setView(v=>({...v, room:msg.room, playerId:msg.self?.playerId??null, answer:msg.self?.answer??null, vote:msg.self?.vote??null}));
         }else if(msg.type==='session.replaced'){
           stopped.current=true;failPending();
           setView(v=>({...v,status:'replaced',error:'Эта сессия открыта в другой вкладке или на другом устройстве.'}));

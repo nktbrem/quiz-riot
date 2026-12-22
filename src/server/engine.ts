@@ -1,3 +1,4 @@
+import { categories, QUESTIONS } from './questions';
 import { randomInt, randomUUID } from 'node:crypto';
 import { CHARACTERS, CONFIG, type CharacterId } from '../shared/config';
 import type { ErrorCode, Phase, PlayerView, RoomView } from '../shared/protocol';
@@ -6,7 +7,7 @@ export class RuleError extends Error {
   constructor(public code: ErrorCode, message: string) { super(message); }
 }
 type Player = PlayerView & { token: string; connection: string | null; disconnectedAt: number | null };
-type Hold = { id: string; beganAt: number; rosterRevision: number };
+type Hold = { id: string; beganAt: number; rosterRevision: number; completed: boolean };
 export class Room {
   readonly players = new Map<string, Player>();
   phase: Phase = 'LOBBY';
@@ -15,6 +16,12 @@ export class Room {
   partyNumber = 0;
   deadline: number | null = null;
   displayConnection: string | null = null;
+  private votes = new Map<string, string>();
+  private votedCategory: string | null = null;
+  private nextQuestion = new Map<string, number>();
+  private question: typeof QUESTIONS[number] | null = null;
+  private answers = new Map<string, { option: number; points: number }>();
+  private answerStartedAt = 0;
   private rosterRevision = 0;
   private holds = new Map<string, Hold>();
 
@@ -34,10 +41,19 @@ export class Room {
   }
 
   snapshot(now: number): RoomView {
+    const revealed = this.phase === 'ANSWER_REVEAL' || this.phase === 'SCORE';
+    const q = this.question;
     return {
       code: this.code, phase: this.phase, phaseId: this.phaseId, version: this.version,
       partyNumber: this.partyNumber, deadline: this.deadline, serverTime: now,
-      players: [...this.players.values()].map(({id, name, characterId, connected}) => ({id, name, characterId, connected})),
+      players: [...this.players.values()].map(({id, name, characterId, connected, score}) => ({id, name, characterId, connected, score, answered: this.answers.has(id)})),
+      categories: categories.map(name => ({ name, votes: this.votedCategory ? this.countVotes(name) : null })),
+      voteCount: this.votes.size, votedCategory: this.votedCategory,
+      question: q ? { category: q.category, id: q.id, text: q.text, options: [...q.options], correctOption: revealed ? q.correctOption : null, explanation: revealed ? q.explanation : null } : null,
+      results: revealed ? [...this.players.keys()].map(playerId => {
+        const a = this.answers.get(playerId);
+        return { playerId, option: a?.option ?? null, correct: a?.option === q?.correctOption, points: a?.points ?? 0 };
+      }) : [],
       canStart: this.startBlock === null, startBlock: this.startBlock,
     };
   }
@@ -60,7 +76,7 @@ export class Room {
       throw new RuleError('BAD_REQUEST', 'Имя должно содержать от 1 до 20 символов');
     }
     const p: Player = { id: randomUUID(), token, name: clean, characterId: null,
-      connected: true, connection, disconnectedAt: null };
+      connected: true, connection, disconnectedAt: null, score: 0, answered: false };
     this.players.set(p.id, p); this.changed(true); return p;
   }
   reconnect(id: string, connection: string) {
@@ -97,7 +113,7 @@ export class Room {
     this.assertLobby(phaseId); this.player(id);
     if (this.startBlock) throw new RuleError('NOT_READY', this.startBlock);
     if (this.holds.get(id)?.id === holdId) return;
-    this.holds.set(id, { id: holdId, beganAt: now, rosterRevision: this.rosterRevision });
+    this.holds.set(id, { id: holdId, beganAt: now, rosterRevision: this.rosterRevision, completed: false });
   }
   cancelHold(id: string, holdId: string) {
     if (this.holds.get(id)?.id === holdId) this.holds.delete(id);
@@ -110,9 +126,46 @@ export class Room {
     }
     if (now - hold.beganAt < CONFIG.startHoldMs) throw new RuleError('HOLD_TOO_SHORT', 'Удерживайте кнопку две секунды');
     if (this.startBlock) throw new RuleError('NOT_READY', this.startBlock);
+    hold.completed = true;
+    if ([...this.holds.values()].filter(h => h.completed).length < 2) return;
     this.partyNumber++;
-    // Boundary for the next milestone; this is intentionally a timed placeholder, not a vote.
-    this.transition('CATEGORY_VOTE', now + CONFIG.demoPhaseMs);
+    this.answers.clear();
+    for (const p of this.players.values()) p.score = 0;
+    this.transition('CATEGORY_VOTE', now + CONFIG.categoryVoteMs);
+  }
+  privateVote(id: string) { return this.votes.get(id) ?? null; }
+
+  private countVotes(name: string) {
+    return [...this.votes.values()].filter(v => v === name).length;
+  }
+
+  private finishVote(at: number) {
+    const max = Math.max(...categories.map(name => this.countVotes(name)));
+    const leaders = categories.filter(name => this.countVotes(name) === max);
+    this.votedCategory = leaders[randomInt(leaders.length)];
+    const drawMs = leaders.length > 1 ? CONFIG.categoryDrawMs : 0;
+    this.transition('CATEGORY_RESULT', at + drawMs + CONFIG.categoryResultMs);
+  }
+
+  private beginQuestion(at: number) {
+    const category = this.votedCategory!;
+    const pool = QUESTIONS.filter(q => q.category === category);
+    const index = this.nextQuestion.get(category) ?? 0;
+    this.question = pool[index];
+    this.nextQuestion.set(category, (index + 1) % pool.length);
+    this.transition('QUESTION_READ', at + CONFIG.questionReadMs);
+  }
+
+  vote(id: string, category: string, phaseId: number, now: number) {
+    this.tick(now);
+    this.player(id);
+    if (phaseId !== this.phaseId || this.phase !== 'CATEGORY_VOTE')
+      throw new RuleError('INVALID_PHASE', 'Время выбора истекло');
+    if (!categories.includes(category)) throw new RuleError('BAD_REQUEST', 'Такой категории нет');
+    if (this.votes.has(id)) throw new RuleError('ALREADY_VOTED', 'Ваш голос уже принят');
+    this.votes.set(id, category);
+    if (this.votes.size === this.players.size) return this.finishVote(now);
+    this.changed();
   }
   private transition(phase: Phase, deadline: number | null) {
     this.phase = phase; this.phaseId++; this.deadline = deadline; this.changed(true);
@@ -122,14 +175,53 @@ export class Room {
       throw new RuleError('INVALID_PHASE', 'Эта фаза уже закончилась');
     if (this.phase !== 'LOBBY') throw new RuleError('GAME_RUNNING', 'Партия уже началась');
   }
+  privateAnswer(id: string) { return this.answers.get(id)?.option ?? null; }
+  answer(id: string, questionId: string, option: number, phaseId: number, now: number) {
+    this.tick(now);
+    this.player(id);
+    if (this.phase !== 'QUESTION_ANSWER' || phaseId !== this.phaseId || questionId !== this.question?.id)
+      throw new RuleError('INVALID_PHASE', 'Время ответа ещё не началось или уже закончилось');
+    if (!Number.isInteger(option) || option < 0 || option >= this.question.options.length)
+      throw new RuleError('BAD_REQUEST', 'Выберите один из вариантов ответа');
+    const existing = this.answers.get(id);
+    if (existing) {
+      if (existing.option === option) return;
+      throw new RuleError('ALREADY_ANSWERED', 'Ответ уже принят и не может быть изменён');
+    }
+    const bonus = Math.floor(50 * Math.max(0, 1 - (now - this.answerStartedAt) / CONFIG.questionAnswerMs));
+    this.answers.set(id, { option, points: option === this.question.correctOption ? 100 + bonus : 0 });
+    this.changed();
+    if (this.answers.size === this.players.size) this.reveal(now);
+  }
+  private reveal(now: number) {
+    for (const [id, a] of this.answers) this.player(id).score += a.points;
+    this.transition('ANSWER_REVEAL', now + CONFIG.answerRevealMs);
+  }
   tick(now: number) {
-    if (this.phase !== 'LOBBY' && this.deadline !== null && now >= this.deadline) {
-      // Re-enter the same room and allow new character selection.
-      for (const p of this.players.values()) {
-        p.characterId = null;
-        if (!p.connected) p.disconnectedAt = now; // Fresh grace period on lobby return.
+    while (this.phase !== 'LOBBY' && this.deadline !== null && now >= this.deadline) {
+      const at = this.deadline;
+      if (this.phase === 'CATEGORY_VOTE') {
+        this.finishVote(at);
+      } else if (this.phase === 'CATEGORY_RESULT') {
+        this.beginQuestion(at);
+      } else if (this.phase === 'QUESTION_READ') {
+        this.answerStartedAt = at;
+        this.transition('QUESTION_ANSWER', at + CONFIG.questionAnswerMs);
+      } else if (this.phase === 'QUESTION_ANSWER') {
+        this.reveal(at);
+      } else if (this.phase === 'ANSWER_REVEAL') {
+        this.transition('SCORE', at + CONFIG.scoreMs);
+      } else {
+        this.votes.clear();
+        this.votedCategory = null;
+        this.question = null;
+        this.answers.clear();
+        for (const p of this.players.values()) {
+          p.characterId = null;
+          if (!p.connected) p.disconnectedAt = now;
+        }
+        this.transition('LOBBY', null);
       }
-      this.transition('LOBBY', null);
     }
     if (this.phase === 'LOBBY') {
       let removed = false;
