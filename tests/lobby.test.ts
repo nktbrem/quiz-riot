@@ -1,5 +1,5 @@
 import { timelines, statements, correctPairs } from '../src/server/miniGames';
-import { moveCard, swipeChoice } from '../src/client/MiniGame';
+import { cardShift, moveCard, swipeChoice } from '../src/client/MiniGame';
 import { categoryFrame } from '../src/client/categoryResult';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -604,5 +604,16 @@ test('mini-game gestures and content have unambiguous outcomes',()=>{
     assert.equal(correctPairs(order,order),6);
     assert.equal(correctPairs(moveCard(order,3,0),order),3);
     assert.equal(correctPairs([...order].reverse(),order),0);
+  }
+});
+
+test('timeline preview matches the dropped order for all four positions',()=>{
+  const cards=['a','b','c','d'];
+  for(let from=0;from<4;from++)for(let to=0;to<4;to++){
+    const final=moveCard(cards,from,to);
+    cards.forEach((card,i)=>{
+      const preview=i===from?to:i+cardShift(i,from,to);
+      assert.equal(final[preview],card);
+    });
   }
 });
