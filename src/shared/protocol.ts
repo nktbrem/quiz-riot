@@ -1,5 +1,6 @@
 import type { CharacterId } from './config';
 
+export type CategoryId = 'space' | 'animals' | 'math' | 'words' | 'calendar';
 export type Phase = 'LOBBY' | 'CATEGORY_VOTE' | 'CATEGORY_RESULT' | 'CHOICE_REVEAL' | 'ROUND_RESULT' | 'INTERMISSION' | 'FINAL_SETUP' | 'WINNER' | 'QUESTION_READ' | 'QUESTION_ANSWER' | 'ANSWER_REVEAL' | 'SCORE';
 export interface PlayerView {
   id: string;
@@ -21,18 +22,18 @@ export interface RoomView {
   winnerId: string | null;
   stalled: boolean;
   tiers: Record<string,number>;
-  votes: Record<string,string>;
+  votes: Record<string,CategoryId>;
   totalRounds: number;
   deadline: number | null;
   serverTime: number;
   players: PlayerView[];
-  categories: { name: string; votes: number | null }[];
+  categories: { id: CategoryId; votes: number | null }[];
   voteCount: number;
-  votedCategory: string | null;
-  question: { category: string; id: string; text: string; options: string[]; correctOption: number | null; explanation: string | null } | null;
+  votedCategory: CategoryId | null;
+  question: { category: CategoryId | 'final'; id: string; text: string; options: string[]; correctOption: number | null; explanation: string | null } | null;
   results: { playerId: string; option: number | null; correct: boolean; points: number }[];
   canStart: boolean;
-  startBlock: string | null;
+  startBlock: 'running' | 'minimum' | 'offline' | 'characters' | null;
 }
 export type Session = { role: 'display' | 'player'; code: string; token: string };
 export type ClientCommand =
@@ -41,7 +42,7 @@ export type ClientCommand =
   | { type: 'join'; code: string; name: string; token: string }
   | { type: 'select'; characterId: CharacterId; phaseId: number }
   | { type: 'hold.begin' | 'hold.complete' | 'hold.cancel'; phaseId: number; holdId: string }
-  | { type: 'vote'; phaseId: number; category: string }
+  | { type: 'vote'; phaseId: number; category: CategoryId }
   | { type: 'answer'; phaseId: number; questionId: string; option: number }
   | { type: 'leave' };
 export type ClientMessage = ClientCommand & { requestId: string };
@@ -58,5 +59,5 @@ export interface Ack {
 export type ServerMessage = Ack | {
   type: 'state';
   room: RoomView;
-  self: { playerId: string; answer: number | null; vote: string | null } | null;
+  self: { playerId: string; answer: number | null; vote: CategoryId | null } | null;
 } | { type: 'session.replaced' };

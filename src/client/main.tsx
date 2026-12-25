@@ -1,20 +1,23 @@
+import { LanguageProvider, LanguageSelector, useT } from './i18n';
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CHARACTERS, CONFIG } from '../shared/config';
 import type { PlayerView, RoomView } from '../shared/protocol';
 import { id, useConnection } from './connection';
 import { qrMatrix } from './qr';
-import { Avatar, character, GameScreen } from './GameScreen';
+import { Avatar, GameScreen } from './GameScreen';
 import './style.css';
 
 type Connection = ReturnType<typeof useConnection>;
 const requestedCode = new URLSearchParams(location.search).get('code')?.toUpperCase() ?? '';
 function ConnectionNotice({c}:{c:Connection}) {
-  return <><div className={'connection '+(c.status==='online'?'good':'')} role="status">{c.status==='online'?'На связи':c.status==='replaced'?'Сессия открыта в другом окне':c.status==='connecting'?'Подключение…':'Связь потеряна · восстанавливаем'}</div>
-    {c.status==='replaced'&&<button className="secondary" onClick={()=>location.reload()}>Вернуться в эту вкладку</button>}
+  const t = useT();
+  return <><div className={'connection '+(c.status==='online'?'good':'')} role="status">{c.status==='online'?t('connection.online'):c.status==='replaced'?t('connection.replaced'):c.status==='connecting'?t('connection.connecting'):t('connection.offline')}</div>
+    {c.status==='replaced'&&<button className="secondary" onClick={()=>location.reload()}>{t('connection.return')}</button>}
     {c.error&&<p className="error" role="alert">{c.error}</p>}</>;
 }
 function QR({url}:{url:string}) {
+  const t = useT();
   const canvas=useRef<HTMLCanvasElement>(null);
   const [failed,setFailed]=useState(false);
   useEffect(()=>{
@@ -27,38 +30,48 @@ function QR({url}:{url:string}) {
       setFailed(false);
     }catch{setFailed(true);}
   },[url]);
-  return <>{failed&&<p>Откройте ссылку вручную</p>}<canvas hidden={failed} ref={canvas} width={287} height={287} aria-label="QR-код для входа в комнату" className="qr"/></>;
+  return <>{failed&&<p>{t('qr.manual')}</p>}<canvas hidden={failed} ref={canvas} width={287} height={287} aria-label={t('qr.label')} className="qr"/></>;
 }
+function StartHint({room, mobile=false}:{room:RoomView; mobile?:boolean}) {
+  const t = useT();
+  const reason = room.startBlock;
+  if (!reason) return t(mobile ? 'start.hint' : 'room.ready');
+  return reason === 'minimum' ? t('block.minimum', {min:CONFIG.minPlayers}) : t(`block.${reason}`);
+}
+
 function TV() {
+  const t = useT();
   const c=useConnection('display','');
   const [info,setInfo]=useState<{origin:string;origins:string[];lanAvailable:boolean}|null>(null);
   const [origin,setOrigin]=useState('');
   const [busy,setBusy]=useState(false);
-  useEffect(()=>{fetch('/api/info').then(r=>r.json()).then(data=>{setInfo(data);setOrigin(data.origin);}).catch(()=>c.reportError('Не удалось получить адрес подключения'));},[]);
+  useEffect(()=>{fetch('/api/info').then(r=>r.json()).then(data=>{setInfo(data);setOrigin(data.origin);}).catch(()=>c.reportError(t('room.addressFailed')));},[]);
   const create=async()=>{setBusy(true);try{await c.act({type:'create',token:c.pendingToken('display')});}catch(e){c.reportError((e as Error).message);}finally{setBusy(false);}};
   const r=c.room;
-  if(!r)return <main className="welcome"><h1>Quiz Riot</h1><p>Общий экран для компании. Смартфоны — ваши контроллеры.</p><ConnectionNotice c={c}/><button className="primary big" disabled={busy||c.status!=='online'||!!c.session} onClick={create}>Создать комнату</button><a href="/play">Подключиться как игрок</a></main>;
+  if(!r)return <main className="welcome"><h1>Quiz Riot</h1><LanguageSelector/><p>{t('tv.intro')}</p><ConnectionNotice c={c}/><button className="primary big" disabled={busy||c.status!=='online'||!!c.session} onClick={create}>{t('tv.create')}</button><a href="/play">{t('tv.join')}</a></main>;
   const base=origin||location.origin;
   const joinUrl=base+'/play?code='+r.code;
   return <main className="tv">
-    <header className="tv-header"><div><h1>Quiz Riot</h1><span>Комната {r.code} · {r.players.length}/{CONFIG.maxPlayers} игроков</span></div><ConnectionNotice c={c}/></header>
+    <header className="tv-header"><div><h1>Quiz Riot</h1>{r.phase==='LOBBY'&&<LanguageSelector/>}<span>{t('room.tv', {code:r.code, count:r.players.length, max:CONFIG.maxPlayers})}</span></div><ConnectionNotice c={c}/></header>
     {r.phase==='LOBBY' ? <div className="tv-layout">
-      <section className="join-panel panel"><h2>Подключайтесь</h2><QR url={joinUrl}/><p>Наведите камеру телефона</p><div className="room-code">{r.code}</div><div className="join-url">{joinUrl}</div>
-      {info&&!info.lanAvailable&&<p className="error">Локальный IP не найден. Проверьте Wi-Fi или PUBLIC_ORIGIN.</p>}
-      {info&&info.origins.length>1&&<label>Сетевой адрес<select value={origin} onChange={e=>setOrigin(e.target.value)}>{info.origins.map(a=><option key={a}>{a}</option>)}</select></label>}
-      <p className="muted">Телефоны и ноутбук должны быть в одной Wi-Fi сети.</p></section>
-      <section className="panel players-panel"><h2>Игроки</h2><div className="tv-roster">{Array.from({length:CONFIG.maxPlayers},(_,i)=><PlayerTile key={r.players[i]?.id??i} p={r.players[i]}/>)}</div>
-      <div className={'start-hint '+(r.canStart?'ready':'')}><strong>{r.canStart?'Все готовы!':r.startBlock}</strong><p>{r.canStart?'Два игрока должны удерживать «Старт» на телефонах по 2 секунды.':'Выберите персонажей на смартфонах.'}</p></div></section>
+      <section className="join-panel panel"><h2>{t('tv.connect')}</h2><QR url={joinUrl}/><p>{t('tv.scan')}</p><div className="room-code">{r.code}</div><div className="join-url">{joinUrl}</div>
+      {info&&!info.lanAvailable&&<p className="error">{t('room.noIP')}</p>}
+      {info&&info.origins.length>1&&<label>{t('room.address')}<select value={origin} onChange={e=>setOrigin(e.target.value)}>{info.origins.map(a=><option key={a}>{a}</option>)}</select></label>}
+      <p className="muted">{t('room.wifi')}</p></section>
+      <section className="panel players-panel"><h2>{t('room.players')}</h2><div className="tv-roster">{Array.from({length:CONFIG.maxPlayers},(_,i)=><PlayerTile key={r.players[i]?.id??i} p={r.players[i]}/>)}</div>
+      <div className={'start-hint '+(r.canStart?'ready':'')}><strong><StartHint room={r}/></strong><p>{r.canStart?t('room.start'):t('room.choose')}</p></div></section>
     </div>:<GameScreen c={c}/>}
   </main>;
 }
 function PlayerTile({p}:{p?:PlayerView}) {
+  const t = useT();
   return <div className={'player-tile '+(!p?'empty':'')}>
-    <Avatar cid={p?.characterId??null}/><strong>{p?.name??'Свободно'}</strong>
-    <span>{p ? !p.connected?'Нет связи':p.characterId?(character(p.characterId)?.name??'Готов'):'Выбирает персонажа' : '—'}</span>
+    <Avatar cid={p?.characterId??null}/><strong>{p?.name??t('player.empty')}</strong>
+    <span>{p ? !p.connected?t('player.offline'):p.characterId?t(`character.${p.characterId}`):t('player.choosing') : '—'}</span>
   </div>;
 }
 function HoldButton({c,room}:{c:Connection;room:RoomView}) {
+  const t = useT();
   const active=useRef<{holdId:string;phaseId:number;timer?:number} | null>(null);
   const [holding,setHolding]=useState(false);
   const enabled=room.canStart&&c.status==='online';
@@ -94,10 +107,11 @@ function HoldButton({c,room}:{c:Connection;room:RoomView}) {
     onKeyDown={e=>{if((e.key===' '||e.key==='Enter')&&!e.repeat){e.preventDefault();void begin();}}}
     onKeyUp={e=>{if(e.key===' '||e.key==='Enter'){e.preventDefault();cancel();}}}
     onContextMenu={e=>e.preventDefault()}>
-    <span className="hold-progress"/><span>{holding?'Удерживайте…':'Старт · удерживать 2 сек.'}</span>
+    <span className="hold-progress"/><span>{holding?t('start.holding'):t('start.button')}</span>
   </button>;
 }
 function Mobile() {
+  const t = useT();
   const c=useConnection('player',requestedCode);
   const [code,setCode]=useState(requestedCode);
   const [name,setName]=useState('');
@@ -114,28 +128,30 @@ function Mobile() {
     catch(e){c.reportError((e as Error).message);}finally{setBusy(false);}
   }
   const self=r?.players.find(p=>p.id===c.playerId);
-  return <main className="mobile"><header className="mobile-header"><h1>Quiz Riot</h1><ConnectionNotice c={c}/></header>
+  return <main className="mobile"><header className="mobile-header"><h1>Quiz Riot</h1>{(!r||r.phase==='LOBBY')&&<LanguageSelector/>}<ConnectionNotice c={c}/></header>
     {!r||!self ? <form className="panel mobile-form" onSubmit={join}>
-      <h2>Войти в комнату</h2>
-      <label>Код комнаты<input value={code} onChange={e=>setCode(e.target.value.toUpperCase().replace(/[^A-Z2-9]/g,''))} required maxLength={4} minLength={4} placeholder="ABCD" autoCapitalize="characters" autoComplete="off"/></label>
-      <label>Ваше имя<input value={name} onChange={e=>setName(e.target.value)} required maxLength={20} autoComplete="nickname" placeholder="Например, Никита"/></label>
-      <button className="primary" disabled={busy||c.status!=='online'||!!c.session||!name.trim()||code.length!==4}>Войти</button>
-      {c.session&&<p className="muted">Восстанавливаем предыдущую сессию…</p>}
-      <a href="/tv">Открыть общий экран</a>
+      <h2>{t('join.title')}</h2>
+      <label>{t('join.code')}<input value={code} onChange={e=>setCode(e.target.value.toUpperCase().replace(/[^A-Z2-9]/g,''))} required maxLength={4} minLength={4} placeholder="ABCD" autoCapitalize="characters" autoComplete="off"/></label>
+      <label>{t('join.name')}<input value={name} onChange={e=>setName(e.target.value)} required maxLength={20} autoComplete="nickname" placeholder={t('join.example')}/></label>
+      <button className="primary" disabled={busy||c.status!=='online'||!!c.session||!name.trim()||code.length!==4}>{t('join.submit')}</button>
+      {c.session&&<p className="muted">{t('join.restoring')}</p>}
+      <a href="/tv">{t('join.tv')}</a>
     </form>:r.phase==='LOBBY'?<>
-      <section className="panel personal"><Avatar cid={self.characterId}/><div><h2>{self.name}</h2><p>Комната {r.code} · {r.players.length}/{CONFIG.maxPlayers}</p></div><button className="text-button" disabled={busy||c.status!=='online'} onClick={leave}>Выйти</button></section>
-      <section className="panel"><h2>Выберите персонажа</h2><div className="character-grid">{CHARACTERS.map(ch=>{
+      <section className="panel personal"><Avatar cid={self.characterId}/><div><h2>{self.name}</h2><p>{t('room.phone', {code:r.code, count:r.players.length, max:CONFIG.maxPlayers})}</p></div><button className="text-button" disabled={busy||c.status!=='online'} onClick={leave}>{t('room.leave')}</button></section>
+      <section className="panel"><h2>{t('avatar.choose')}</h2><div className="character-grid">{CHARACTERS.map(ch=>{
         const taken=r.players.find(p=>p.characterId===ch.id&&p.id!==self.id);
         const selected=self.characterId===ch.id;
         return <button key={ch.id} className={'character '+(selected?'selected':'')} disabled={busy||!!taken||c.status!=='online'} aria-pressed={selected}
           onClick={async()=>{setBusy(true);try{await c.act({type:'select',characterId:ch.id,phaseId:r.phaseId});}catch(e){c.reportError((e as Error).message);}finally{setBusy(false);}}}>
-          <Avatar cid={ch.id}/><strong>{ch.name}</strong><small>{taken?'Занят: '+taken.name:selected?'Выбран':'Свободен'}</small>
+          <Avatar cid={ch.id}/><strong>{t(`character.${ch.id}`)}</strong><small>{taken?t('avatar.taken', {name:taken.name}):selected?t('avatar.selected'):t('avatar.free')}</small>
         </button>;
       })}</div></section>
-      <section className="panel mobile-roster"><h2>В комнате</h2>{r.players.map(p=><div key={p.id}><span>{p.name}{p.id===self.id?' (вы)':''}</span><small>{!p.connected?'Нет связи':p.characterId?'Готов':'Выбирает'}</small></div>)}</section>
-      <div className="mobile-start"><p>{r.canStart?'Для старта нужны два игрока: удерживайте кнопку вместе':r.startBlock}</p><HoldButton c={c} room={r}/></div>
+      <section className="panel mobile-roster"><h2>{t('room.roster')}</h2>{r.players.map(p=><div key={p.id}><span>{p.id===self.id?t('player.self', {name:p.name}):p.name}</span><small>{!p.connected?t('player.offline'):p.characterId?t('player.ready'):t('player.selecting')}</small></div>)}</section>
+      <div className="mobile-start"><p><StartHint room={r} mobile/></p><HoldButton c={c} room={r}/></div>
     </>:<GameScreen c={c} mobile/>}
   </main>;
 }
-function Home(){return <main className="welcome"><h1>Quiz Riot</h1><p>Викторина для компании</p><a className="primary big" href="/tv">Создать комнату · TV</a><a className="secondary big" href="/play">Войти · смартфон</a></main>;}
-createRoot(document.getElementById('root')!).render(location.pathname==='/tv'?<TV/>:location.pathname==='/play'?<Mobile/>:<Home/>);
+function Home(){
+  const t = useT();
+  return <main className="welcome"><h1>Quiz Riot</h1><LanguageSelector/><p>{t('home.title')}</p><a className="primary big" href="/tv">{t('home.tv')}</a><a className="secondary big" href="/play">{t('home.phone')}</a></main>;}
+createRoot(document.getElementById('root')!).render(<LanguageProvider>{location.pathname==='/tv'?<TV/>:location.pathname==='/play'?<Mobile/>:<Home/>}</LanguageProvider>);

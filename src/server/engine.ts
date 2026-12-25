@@ -1,7 +1,7 @@
 import { categories, MAIN, FINALS } from './questions';
 import { randomInt, randomUUID } from 'node:crypto';
 import { CHARACTERS, CONFIG, type CharacterId } from '../shared/config';
-import type { ErrorCode, Phase, PlayerView, RoomView } from '../shared/protocol';
+import type { CategoryId, ErrorCode, Phase, PlayerView, RoomView } from '../shared/protocol';
 
 export class RuleError extends Error {
   constructor(public code: ErrorCode, message: string) { super(message); }
@@ -26,10 +26,10 @@ export class Room {
   private roundNumber = 0;
   deadline: number | null = null;
   displayConnection: string | null = null;
-  private votes = new Map<string, string>();
-  private votedCategory: string | null = null;
-  private offered: string[] = [];
-  private used = new Set<string>();
+  private votes = new Map<string, CategoryId>();
+  private votedCategory: CategoryId | null = null;
+  private offered: CategoryId[] = [];
+  private used = new Set<CategoryId>();
   private deck: typeof MAIN = [];
   private questionNumber = 0;
   private final = false;
@@ -48,11 +48,11 @@ export class Room {
     if (rosterChanged) { this.rosterRevision++; this.holds.clear(); }
   }
 
-  get startBlock(): string | null {
-    if (this.phase !== 'LOBBY') return 'Партия уже началась';
-    if (this.players.size < CONFIG.minPlayers) return 'Нужно минимум 2 игрока';
-    if ([...this.players.values()].some(p => !p.connected)) return 'Ожидаем переподключения игроков';
-    if ([...this.players.values()].some(p => !p.characterId)) return 'Все должны выбрать персонажей';
+  get startBlock(): RoomView['startBlock'] {
+    if (this.phase !== 'LOBBY') return 'running';
+    if (this.players.size < CONFIG.minPlayers) return 'minimum';
+    if ([...this.players.values()].some(p => !p.connected)) return 'offline';
+    if ([...this.players.values()].some(p => !p.characterId)) return 'characters';
     return null;
   }
 
@@ -68,7 +68,7 @@ export class Room {
       roundNumber: this.roundNumber, totalRounds: CONFIG.roundsPerParty,
       partyNumber: this.partyNumber, deadline: this.deadline, serverTime: now,
       players: [...this.players.values()].map(({id, name, characterId, connected, score}) => ({id, name, characterId, connected, score, answered: this.answers.has(id)})),
-      categories: this.offered.map(name => ({ name, votes: this.countVotes(name) })),
+      categories: this.offered.map(id => ({ id, votes: this.countVotes(id) })),
       voteCount: this.votes.size, votedCategory: this.votedCategory,
       question: q ? { category: q.category, id: q.id, text: q.text, options: this.phase === 'QUESTION_READ' ? [] : [...q.options], correctOption: revealed ? q.correctOption : null, explanation: revealed ? q.explanation : null } : null,
       results: revealed || this.phase === 'CHOICE_REVEAL' ? [...this.players.keys()].map(playerId => {
@@ -135,7 +135,7 @@ export class Room {
   }
   beginHold(id: string, holdId: string, phaseId: number, now: number) {
     this.assertLobby(phaseId); this.player(id);
-    if (this.startBlock) throw new RuleError('NOT_READY', this.startBlock);
+    if (this.startBlock) throw new RuleError('NOT_READY', 'Комната ещё не готова к старту');
     if (this.holds.get(id)?.id === holdId) return;
     this.holds.set(id, { id: holdId, beganAt: now, rosterRevision: this.rosterRevision, completed: false });
   }
@@ -149,7 +149,7 @@ export class Room {
       throw new RuleError('HOLD_EXPIRED', 'Состав лобби изменился. Удерживайте кнопку снова');
     }
     if (now - hold.beganAt < CONFIG.startHoldMs) throw new RuleError('HOLD_TOO_SHORT', 'Удерживайте кнопку две секунды');
-    if (this.startBlock) throw new RuleError('NOT_READY', this.startBlock);
+    if (this.startBlock) throw new RuleError('NOT_READY', 'Комната ещё не готова к старту');
     hold.completed = true;
     if ([...this.holds.values()].filter(h => h.completed).length < 2) return;
     this.partyNumber++;
@@ -192,7 +192,7 @@ export class Room {
     this.transition('QUESTION_READ', at + Math.min(CONFIG.readMaxMs, Math.max(CONFIG.readMinMs,readMs)));
   }
 
-  vote(id: string, category: string, phaseId: number, now: number) {
+  vote(id: string, category: CategoryId, phaseId: number, now: number) {
     this.tick(now);
     this.player(id);
     if (phaseId !== this.phaseId || this.phase !== 'CATEGORY_VOTE')
@@ -342,6 +342,6 @@ export function makeRoomCode(existing: ReadonlyMap<string, unknown>) {
 function reserveQuestion(n:number) {
   const a = 10 + n, b = randomInt(3,18);
   const sum = a+b, correctOption = randomInt(4);
-  return { category:'Финал', id:'reserve-'+n, text:`Сколько будет ${a} + ${b}?`,
+  return { category:'final' as const, id:'reserve-'+n, text:`Сколько будет ${a} + ${b}?`,
     options:[0,1,2,3].map(i=>String(sum+i-correctOption)), correctOption, explanation:`${a} + ${b} = ${sum}.` };
 }

@@ -4,7 +4,7 @@ import type { RoomView } from '../shared/protocol';
 // Count backwards from the server's winner so reconnects resume the same draw.
 export function categoryFrame(room: RoomView, remaining: number) {
   const max = Math.max(...room.categories.map(c => c.votes ?? 0));
-  const leaders = room.categories.filter(c => c.votes === max).map(c => c.name);
+  const leaders = room.categories.filter(c => c.votes === max).map(c => c.id);
   const winner = leaders.indexOf(room.votedCategory!);
   const drawing = leaders.length > 1 && remaining > CONFIG.categoryResultMs;
   if (!drawing) return { leaders, drawing, active: room.votedCategory };

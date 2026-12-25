@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LobbyService } from '../src/server/service';
 import { CHARACTERS, CONFIG } from '../src/shared/config';
-import type { Ack, ClientCommand, ServerMessage, Session } from '../src/shared/protocol';
+import type { CategoryId, Ack, ClientCommand, ServerMessage, Session } from '../src/shared/protocol';
 import { qrMatrix } from '../src/client/qr';
 import { MAIN, FINALS } from '../src/server/questions';
 import { createElement } from 'react';
@@ -243,7 +243,7 @@ function game(count=2){
     return room();
   }
   const players=[a,b,...extra];
-  const vote=(player:typeof a,index:number)=>player.send({type:'vote',phaseId:room().phaseId,category:room().categories[index].name});
+  const vote=(player:typeof a,index:number)=>player.send({type:'vote',phaseId:room().phaseId,category:room().categories[index].id});
   function answer(player:typeof a,correct=true){
     const r=room(),questionId=r.question!.id;
     const key=[...MAIN,...FINALS].find(q=>q.id===questionId)!.correctOption;
@@ -271,20 +271,20 @@ test('content supports three fresh choices every round and a separate final',()=
 test('votes are public and immutable, the last vote immediately resolves the majority',()=>{
   const g=game(3),{a,b,room}=g;
   const [first]=room().categories;
-  assert.equal(a.send({type:'vote',phaseId:2,category:'fake'}).error?.code,'BAD_REQUEST');
+  assert.equal(a.send({type:'vote',phaseId:2,category:'Космос' as CategoryId}).error?.code,'BAD_REQUEST');
   assert.ok(g.vote(a,0).ok);
-  assert.equal(room().votes[a.state().self!.playerId],first.name);
+  assert.equal(room().votes[a.state().self!.playerId],first.id);
   assert.equal(g.vote(a,1).error?.code,'ALREADY_VOTED');
   g.vote(b,1);g.vote(g.players[2],0);
   assert.equal(room().phase,'CATEGORY_RESULT');
-  assert.equal(room().votedCategory,first.name);
-  assert.equal(categoryFrame(room(),1800).active,first.name);
+  assert.equal(room().votedCategory,first.id);
+  assert.equal(categoryFrame(room(),1800).active,first.id);
 });
 
 test('abstention, tie and no votes draw only from leaders',()=>{
   for(const n of [0,1,2]){
     const g=game(3);
-    const names=g.room().categories.map(c=>c.name);
+    const names=g.room().categories.map(c=>c.id);
     for(let i=0;i<n;i++)g.vote(g.players[i],i);
     const r=g.next();
     assert.equal(r.phase,'CATEGORY_RESULT');
@@ -345,8 +345,8 @@ test('eight phones play nine questions, two breaks, a race and a second party in
     assert.equal(r.phase,'CATEGORY_VOTE');
     assert.equal(r.voteCount,0);
     assert.equal(r.categories.length,3);
-    assert.ok(r.categories.every(c=>!used.has(c.name)));
-    const category=r.categories[0].name;
+    assert.ok(r.categories.every(c=>!used.has(c.id)));
+    const category=r.categories[0].id;
     used.add(category);
     for(const p of g.players)assert.ok(g.vote(p,0).ok);
     for(let i=1;i<=3;i++){
@@ -430,6 +430,12 @@ test('TV and phone render every phase, with input only on the phone',()=>{
   }
   g.vote(g.a,0);
   assert.match(screen(false),/Player 1/);
+  const names = ['Космос','Математика','Животные','Слова','Календарь'];
+  for(const mobile of [false,true]){
+    const html = screen(mobile);
+    assert.equal(names.filter(name=>html.includes(name)).length,3);
+    assert.ok(!g.room().categories.some(c=>html.includes('>'+c.id+'<')));
+  }
   g.vote(g.b,1);
   assert.doesNotMatch(screen(true),/<button/);
   assert.doesNotMatch(screen(false),/<button/);
@@ -459,7 +465,7 @@ test('reconnect preserves a vote and the race position without double scoring',(
     return phone;
   }
   const phone=resume('back');
-  assert.equal(phone.state().self!.vote,g.room().categories[0].name);
+  assert.equal(phone.state().self!.vote,g.room().categories[0].id);
   g.until('FINAL_SETUP');g.until('QUESTION_ANSWER');
   g.answer(phone);g.answer(g.b);
   g.next();
