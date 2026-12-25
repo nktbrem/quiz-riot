@@ -1,6 +1,6 @@
 import type { CharacterId } from './config';
 
-export type Phase = 'LOBBY' | 'CATEGORY_VOTE' | 'CATEGORY_RESULT' | 'QUESTION_READ' | 'QUESTION_ANSWER' | 'ANSWER_REVEAL' | 'SCORE';
+export type Phase = 'LOBBY' | 'CATEGORY_VOTE' | 'CATEGORY_RESULT' | 'CHOICE_REVEAL' | 'ROUND_RESULT' | 'INTERMISSION' | 'FINAL_SETUP' | 'WINNER' | 'QUESTION_READ' | 'QUESTION_ANSWER' | 'ANSWER_REVEAL' | 'SCORE';
 export interface PlayerView {
   id: string;
   name: string;
@@ -15,6 +15,14 @@ export interface RoomView {
   phaseId: number;
   version: number;
   partyNumber: number;
+  roundNumber: number;
+  questionNumber: number;
+  final: boolean;
+  winnerId: string | null;
+  stalled: boolean;
+  tiers: Record<string,number>;
+  votes: Record<string,string>;
+  totalRounds: number;
   deadline: number | null;
   serverTime: number;
   players: PlayerView[];

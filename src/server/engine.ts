@@ -1,4 +1,4 @@
-import { categories, QUESTIONS } from './questions';
+import { categories, MAIN, FINALS } from './questions';
 import { randomInt, randomUUID } from 'node:crypto';
 import { CHARACTERS, CONFIG, type CharacterId } from '../shared/config';
 import type { ErrorCode, Phase, PlayerView, RoomView } from '../shared/protocol';
@@ -8,20 +8,36 @@ export class RuleError extends Error {
 }
 type Player = PlayerView & { token: string; connection: string | null; disconnectedAt: number | null };
 type Hold = { id: string; beganAt: number; rosterRevision: number; completed: boolean };
+function shuffle<T>(input: T[]) {
+  const values = [...input];
+  for (let i=values.length-1;i>0;i--) {
+    const j=randomInt(i+1);
+    [values[i],values[j]]=[values[j],values[i]];
+  }
+  return values;
+}
+
 export class Room {
   readonly players = new Map<string, Player>();
   phase: Phase = 'LOBBY';
   phaseId = 1;
   version = 1;
   partyNumber = 0;
+  private roundNumber = 0;
   deadline: number | null = null;
   displayConnection: string | null = null;
   private votes = new Map<string, string>();
   private votedCategory: string | null = null;
-  private nextQuestion = new Map<string, number>();
-  private question: typeof QUESTIONS[number] | null = null;
+  private offered: string[] = [];
+  private used = new Set<string>();
+  private deck: typeof MAIN = [];
+  private questionNumber = 0;
+  private final = false;
+  private tiers = new Map<string,number>();
+  private winnerId: string | null = null;
+  private stalled = 0;
+  private question: typeof MAIN[number] | null = null;
   private answers = new Map<string, { option: number; points: number }>();
-  private answerStartedAt = 0;
   private rosterRevision = 0;
   private holds = new Map<string, Hold>();
 
@@ -45,14 +61,19 @@ export class Room {
     const q = this.question;
     return {
       code: this.code, phase: this.phase, phaseId: this.phaseId, version: this.version,
+      questionNumber: this.questionNumber, final: this.final,
+      tiers: Object.fromEntries(this.tiers), votes: Object.fromEntries(this.votes),
+      winnerId: this.phase === 'WINNER' ? this.winnerId : null,
+      stalled: this.stalled >= CONFIG.stalledLimit,
+      roundNumber: this.roundNumber, totalRounds: CONFIG.roundsPerParty,
       partyNumber: this.partyNumber, deadline: this.deadline, serverTime: now,
       players: [...this.players.values()].map(({id, name, characterId, connected, score}) => ({id, name, characterId, connected, score, answered: this.answers.has(id)})),
-      categories: categories.map(name => ({ name, votes: this.votedCategory ? this.countVotes(name) : null })),
+      categories: this.offered.map(name => ({ name, votes: this.countVotes(name) })),
       voteCount: this.votes.size, votedCategory: this.votedCategory,
-      question: q ? { category: q.category, id: q.id, text: q.text, options: [...q.options], correctOption: revealed ? q.correctOption : null, explanation: revealed ? q.explanation : null } : null,
-      results: revealed ? [...this.players.keys()].map(playerId => {
+      question: q ? { category: q.category, id: q.id, text: q.text, options: this.phase === 'QUESTION_READ' ? [] : [...q.options], correctOption: revealed ? q.correctOption : null, explanation: revealed ? q.explanation : null } : null,
+      results: revealed || this.phase === 'CHOICE_REVEAL' ? [...this.players.keys()].map(playerId => {
         const a = this.answers.get(playerId);
-        return { playerId, option: a?.option ?? null, correct: a?.option === q?.correctOption, points: a?.points ?? 0 };
+        return { playerId, option: a?.option ?? null, correct: revealed && a?.option === q?.correctOption, points: revealed ? a?.points ?? 0 : 0 };
       }) : [],
       canStart: this.startBlock === null, startBlock: this.startBlock,
     };
@@ -92,6 +113,9 @@ export class Room {
     if (p?.connection !== connection) return;
     p.connected = false; p.connection = null; p.disconnectedAt = now;
     this.changed(true);
+    this.tick(now);
+    if (this.phase === 'QUESTION_ANSWER' && this.allAnswered())
+      this.transition('CHOICE_REVEAL',now + CONFIG.choiceRevealMs);
   }
   select(id: string, characterId: CharacterId, phaseId: number) {
     this.assertLobby(phaseId);
@@ -129,8 +153,18 @@ export class Room {
     hold.completed = true;
     if ([...this.holds.values()].filter(h => h.completed).length < 2) return;
     this.partyNumber++;
-    this.answers.clear();
+    this.used.clear();
     for (const p of this.players.values()) p.score = 0;
+    this.beginRound(now);
+  }
+
+  private beginRound(now: number) {
+    this.roundNumber++;
+    this.questionNumber = 0;
+    this.votes.clear();
+    this.votedCategory = null;
+    this.offered = shuffle(categories.filter(name => !this.used.has(name) &&
+      MAIN.filter(q => q.category === name).length >= CONFIG.questionsPerRound)).slice(0,3);
     this.transition('CATEGORY_VOTE', now + CONFIG.categoryVoteMs);
   }
   privateVote(id: string) { return this.votes.get(id) ?? null; }
@@ -139,21 +173,23 @@ export class Room {
     return [...this.votes.values()].filter(v => v === name).length;
   }
 
+
   private finishVote(at: number) {
-    const max = Math.max(...categories.map(name => this.countVotes(name)));
-    const leaders = categories.filter(name => this.countVotes(name) === max);
+    const max = Math.max(...this.offered.map(name => this.countVotes(name)));
+    const leaders = this.offered.filter(name => this.countVotes(name) === max);
     this.votedCategory = leaders[randomInt(leaders.length)];
+    this.used.add(this.votedCategory);
+    this.deck = shuffle(MAIN.filter(q => q.category === this.votedCategory));
     const drawMs = leaders.length > 1 ? CONFIG.categoryDrawMs : 0;
     this.transition('CATEGORY_RESULT', at + drawMs + CONFIG.categoryResultMs);
   }
 
   private beginQuestion(at: number) {
-    const category = this.votedCategory!;
-    const pool = QUESTIONS.filter(q => q.category === category);
-    const index = this.nextQuestion.get(category) ?? 0;
-    this.question = pool[index];
-    this.nextQuestion.set(category, (index + 1) % pool.length);
-    this.transition('QUESTION_READ', at + CONFIG.questionReadMs);
+    this.answers.clear();
+    this.questionNumber++;
+    this.question = this.deck.pop() ?? reserveQuestion(this.questionNumber);
+    const readMs = 1000 * (2 + Math.ceil(Array.from(this.question.text).length / 25));
+    this.transition('QUESTION_READ', at + Math.min(CONFIG.readMaxMs, Math.max(CONFIG.readMinMs,readMs)));
   }
 
   vote(id: string, category: string, phaseId: number, now: number) {
@@ -161,7 +197,7 @@ export class Room {
     this.player(id);
     if (phaseId !== this.phaseId || this.phase !== 'CATEGORY_VOTE')
       throw new RuleError('INVALID_PHASE', 'Время выбора истекло');
-    if (!categories.includes(category)) throw new RuleError('BAD_REQUEST', 'Такой категории нет');
+    if (!this.offered.includes(category)) throw new RuleError('BAD_REQUEST', 'Такой категории нет');
     if (this.votes.has(id)) throw new RuleError('ALREADY_VOTED', 'Ваш голос уже принят');
     this.votes.set(id, category);
     if (this.votes.size === this.players.size) return this.finishVote(now);
@@ -188,39 +224,98 @@ export class Room {
       if (existing.option === option) return;
       throw new RuleError('ALREADY_ANSWERED', 'Ответ уже принят и не может быть изменён');
     }
-    const bonus = Math.floor(50 * Math.max(0, 1 - (now - this.answerStartedAt) / CONFIG.questionAnswerMs));
-    this.answers.set(id, { option, points: option === this.question.correctOption ? 100 + bonus : 0 });
+    const bonus = Math.round(50 * (this.deadline! - now) / CONFIG.questionAnswerMs);
+    this.answers.set(id, { option, points: !this.final && option === this.question.correctOption ? 100 + bonus : 0 });
     this.changed();
-    if (this.answers.size === this.players.size) this.reveal(now);
+    if (this.allAnswered()) this.transition('CHOICE_REVEAL',now + CONFIG.choiceRevealMs);
   }
-  private reveal(now: number) {
-    for (const [id, a] of this.answers) this.player(id).score += a.points;
-    this.transition('ANSWER_REVEAL', now + CONFIG.answerRevealMs);
+
+  private allAnswered() {
+    return this.answers.size > 0 && [...this.players.values()].every(p => !p.connected || this.answers.has(p.id));
   }
+
+  private startFinal(at:number) {
+    this.final = true;
+    this.questionNumber = 0;
+    this.deck = shuffle(FINALS);
+    const scores = [...this.players.values()].map(p => p.score);
+    const low = Math.min(...scores), high = Math.max(...scores);
+    for (const p of this.players.values()) {
+      this.tiers.set(p.id, high === low ? 0 : Math.round(CONFIG.maxStartTier * (p.score-low)/(high-low)));
+    }
+    this.transition('FINAL_SETUP',at + CONFIG.finalSetupMs);
+  }
+
+  private advanceRace() {
+    // Map insertion order is the server's acceptance order, even within a millisecond.
+    let fastest = true;
+    for (const [id,a] of this.answers) {
+      if (a.option !== this.question!.correctOption) continue;
+      a.points = Math.min(fastest ? 2 : 1, CONFIG.finishTier - this.tiers.get(id)!);
+      fastest = false;
+      const tier = this.tiers.get(id)! + a.points;
+      this.tiers.set(id,tier);
+      if (tier === CONFIG.finishTier) this.winnerId ??= id;
+    }
+    this.stalled = fastest ? this.stalled + 1 : 0;
+    if (this.stalled >= CONFIG.stalledLimit) {
+      const [leader] = [...this.players.values()].sort((a,b) =>
+        this.tiers.get(b.id)! - this.tiers.get(a.id)! || b.score-a.score);
+      this.winnerId = leader.id;
+    }
+  }
+
+  private finishParty(now:number) {
+    this.roundNumber = this.questionNumber = this.stalled = 0;
+    this.final = false;
+    this.winnerId = null;
+    this.tiers.clear();
+    this.used.clear();
+    this.deck = [];
+    for (const p of this.players.values()) {
+      p.score = 0;
+      p.characterId = null;
+      if (!p.connected) p.disconnectedAt = now;
+    }
+    this.transition('LOBBY',null);
+  }
+
   tick(now: number) {
-    while (this.phase !== 'LOBBY' && this.deadline !== null && now >= this.deadline) {
+    while (this.deadline !== null && now >= this.deadline) {
       const at = this.deadline;
-      if (this.phase === 'CATEGORY_VOTE') {
-        this.finishVote(at);
-      } else if (this.phase === 'CATEGORY_RESULT') {
-        this.beginQuestion(at);
-      } else if (this.phase === 'QUESTION_READ') {
-        this.answerStartedAt = at;
-        this.transition('QUESTION_ANSWER', at + CONFIG.questionAnswerMs);
-      } else if (this.phase === 'QUESTION_ANSWER') {
-        this.reveal(at);
-      } else if (this.phase === 'ANSWER_REVEAL') {
-        this.transition('SCORE', at + CONFIG.scoreMs);
-      } else {
-        this.votes.clear();
-        this.votedCategory = null;
-        this.question = null;
-        this.answers.clear();
-        for (const p of this.players.values()) {
-          p.characterId = null;
-          if (!p.connected) p.disconnectedAt = now;
-        }
-        this.transition('LOBBY', null);
+      switch (this.phase) {
+        case 'CATEGORY_VOTE': this.finishVote(at); break;
+        case 'CATEGORY_RESULT':
+        case 'FINAL_SETUP': this.beginQuestion(at); break;
+        case 'QUESTION_READ':
+          this.transition('QUESTION_ANSWER',at + (this.final ? CONFIG.finalAnswerMs : CONFIG.questionAnswerMs));
+          break;
+        case 'QUESTION_ANSWER': this.transition('CHOICE_REVEAL',at + CONFIG.choiceRevealMs); break;
+        case 'CHOICE_REVEAL':
+          if (this.final) this.advanceRace();
+          else for (const [id,a] of this.answers) this.player(id).score += a.points;
+          this.transition('ANSWER_REVEAL',at + CONFIG.answerRevealMs);
+          break;
+        case 'ANSWER_REVEAL': this.transition('SCORE',at + CONFIG.scoreMs); break;
+        case 'SCORE':
+          this.answers.clear();
+          this.question = null;
+          if (this.winnerId) this.transition('WINNER',at + CONFIG.winnerMs);
+          else if (this.final || this.questionNumber < CONFIG.questionsPerRound) this.beginQuestion(at);
+          else {
+            this.votes.clear();
+            this.offered = [];
+            this.votedCategory = null;
+            this.transition('ROUND_RESULT',at + CONFIG.roundResultMs);
+          }
+          break;
+        case 'ROUND_RESULT':
+          if (this.roundNumber === CONFIG.roundsPerParty) this.startFinal(at);
+          else this.transition('INTERMISSION',at + CONFIG.intermissionMs);
+          break;
+        case 'INTERMISSION': this.beginRound(at); break;
+        case 'WINNER': this.finishParty(now); break;
+        case 'LOBBY': return;
       }
     }
     if (this.phase === 'LOBBY') {
@@ -242,4 +337,11 @@ export function makeRoomCode(existing: ReadonlyMap<string, unknown>) {
     if (!existing.has(code)) return code;
   }
   throw new Error('Room code space temporarily exhausted');
+}
+
+function reserveQuestion(n:number) {
+  const a = 10 + n, b = randomInt(3,18);
+  const sum = a+b, correctOption = randomInt(4);
+  return { category:'Финал', id:'reserve-'+n, text:`Сколько будет ${a} + ${b}?`,
+    options:[0,1,2,3].map(i=>String(sum+i-correctOption)), correctOption, explanation:`${a} + ${b} = ${sum}.` };
 }
