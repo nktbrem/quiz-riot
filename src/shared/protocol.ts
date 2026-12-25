@@ -1,7 +1,7 @@
 import type { CharacterId } from './config';
 
 export type CategoryId = 'space' | 'animals' | 'math' | 'words' | 'calendar';
-export type Phase = 'LOBBY' | 'CATEGORY_VOTE' | 'CATEGORY_RESULT' | 'CHOICE_REVEAL' | 'ROUND_RESULT' | 'INTERMISSION' | 'FINAL_SETUP' | 'WINNER' | 'QUESTION_READ' | 'QUESTION_ANSWER' | 'ANSWER_REVEAL' | 'SCORE';
+export type Phase = 'LOBBY' | 'CATEGORY_VOTE' | 'CATEGORY_RESULT' | 'CHOICE_REVEAL' | 'ROUND_RESULT' | 'INTERMISSION' | 'MINI_PLAY' | 'MINI_REVEAL' | 'MINI_RESULT' | 'FINAL_SETUP' | 'WINNER' | 'QUESTION_READ' | 'QUESTION_ANSWER' | 'ANSWER_REVEAL' | 'SCORE';
 export interface PlayerView {
   id: string;
   name: string;
@@ -10,7 +10,21 @@ export interface PlayerView {
   score: number;
   answered: boolean;
 }
+export type MiniInput =
+  | { kind: 'trueFalse'; choice: boolean }
+  | { kind: 'timeline'; order: string[]; confirmed: boolean };
+
+export type MiniView = {
+  points: Record<string, number>;
+  ready: number;
+} & (
+  | { kind: 'trueFalse'; number: number; total: number; text: string;
+      solution: {truth: boolean; detail: string} | null }
+  | { kind: 'timeline'; cards: {id: string; text: string; year?: number}[] }
+);
+
 export interface RoomView {
+  mini: MiniView | null;
   code: string;
   phase: Phase;
   phaseId: number;
@@ -43,6 +57,7 @@ export type ClientCommand =
   | { type: 'select'; characterId: CharacterId; phaseId: number }
   | { type: 'hold.begin' | 'hold.complete' | 'hold.cancel'; phaseId: number; holdId: string }
   | { type: 'vote'; phaseId: number; category: CategoryId }
+  | { type: 'mini'; phaseId: number; input: MiniInput }
   | { type: 'answer'; phaseId: number; questionId: string; option: number }
   | { type: 'leave' };
 export type ClientMessage = ClientCommand & { requestId: string };
@@ -59,5 +74,5 @@ export interface Ack {
 export type ServerMessage = Ack | {
   type: 'state';
   room: RoomView;
-  self: { playerId: string; answer: number | null; vote: CategoryId | null } | null;
+  self: { miniInput: MiniInput | null; playerId: string; answer: number | null; vote: CategoryId | null } | null;
 } | { type: 'session.replaced' };

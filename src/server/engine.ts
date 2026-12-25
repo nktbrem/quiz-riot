@@ -1,7 +1,8 @@
+import { statements, timelines, correctPairs } from './miniGames';
 import { categories, MAIN, FINALS } from './questions';
 import { randomInt, randomUUID } from 'node:crypto';
 import { CHARACTERS, CONFIG, type CharacterId } from '../shared/config';
-import type { CategoryId, ErrorCode, Phase, PlayerView, RoomView } from '../shared/protocol';
+import type { CategoryId, ErrorCode, MiniInput, MiniView, Phase, PlayerView, RoomView } from '../shared/protocol';
 
 export class RuleError extends Error {
   constructor(public code: ErrorCode, message: string) { super(message); }
@@ -26,6 +27,12 @@ export class Room {
   private roundNumber = 0;
   deadline: number | null = null;
   displayConnection: string | null = null;
+  private miniQueue: MiniView['kind'][] = [];
+  private mini: null
+    | {kind:'trueFalse'; items:typeof statements; index:number}
+    | {kind:'timeline'; events:typeof timelines[number]; cards:{id:string;text:string}[]} = null;
+  private miniInputs = new Map<string, MiniInput>();
+  private miniPoints = new Map<string, number>();
   private votes = new Map<string, CategoryId>();
   private votedCategory: CategoryId | null = null;
   private offered: CategoryId[] = [];
@@ -60,6 +67,7 @@ export class Room {
     const revealed = this.phase === 'ANSWER_REVEAL' || this.phase === 'SCORE';
     const q = this.question;
     return {
+      mini: this.miniSnapshot(),
       code: this.code, phase: this.phase, phaseId: this.phaseId, version: this.version,
       questionNumber: this.questionNumber, final: this.final,
       tiers: Object.fromEntries(this.tiers), votes: Object.fromEntries(this.votes),
@@ -153,6 +161,7 @@ export class Room {
     hold.completed = true;
     if ([...this.holds.values()].filter(h => h.completed).length < 2) return;
     this.partyNumber++;
+    this.miniQueue = shuffle([...new Set(CONFIG.miniGames)]);
     this.used.clear();
     for (const p of this.players.values()) p.score = 0;
     this.beginRound(now);
@@ -234,6 +243,88 @@ export class Room {
     return this.answers.size > 0 && [...this.players.values()].every(p => !p.connected || this.answers.has(p.id));
   }
 
+  private startMini(at: number) {
+    const kind = this.miniQueue.pop();
+    if (!kind) return this.beginRound(at);
+    if (kind === 'trueFalse') {
+      this.mini = {kind, items:shuffle(statements).slice(0,CONFIG.statementCount), index:0};
+    } else {
+      const events = timelines[randomInt(timelines.length)];
+      const cards = shuffle(events).map(({id,text})=>({id,text}));
+      if (cards.every((card,i)=>card.id===events[i].id)) cards.reverse();
+      this.mini = {kind, events, cards};
+    }
+    this.miniPoints = new Map([...this.players.keys()].map(id=>[id,0]));
+    this.transition('INTERMISSION', at + CONFIG.miniIntroMs);
+  }
+
+  private miniSnapshot(): MiniView | null {
+    const game = this.mini;
+    if (!game) return null;
+    const reveal = this.phase === 'MINI_REVEAL';
+    const visible = reveal || this.phase === 'MINI_PLAY';
+    const ready = [...this.miniInputs.values()].filter(a=>a.kind==='trueFalse'||a.confirmed).length;
+    const common = {points:Object.fromEntries(this.miniPoints), ready};
+    if (game.kind === 'timeline') {
+      const cards = reveal ? game.events : visible ? game.cards : [];
+      return {...common, kind:game.kind, cards:cards.map(card=>({...card}))};
+    }
+    const {text,truth,detail} = game.items[game.index];
+    return {...common, kind:game.kind, number:game.index+1, total:game.items.length,
+      text:visible ? text : '', solution:reveal ? {truth,detail} : null};
+  }
+
+  privateMini(id: string) {
+    return this.miniInputs.get(id) ?? null;
+  }
+
+  submitMini(id: string, input: MiniInput, phaseId: number, now: number) {
+    this.tick(now);
+    this.player(id);
+    const game = this.mini;
+    if (!game || this.phase !== 'MINI_PLAY' || this.phaseId !== phaseId)
+      throw new RuleError('INVALID_PHASE','Время для этого задания истекло');
+    const previous = this.miniInputs.get(id);
+    if (game.kind === 'trueFalse' && input?.kind === game.kind && typeof input.choice === 'boolean') {
+      if (previous?.kind === 'trueFalse') {
+        if (previous.choice === input.choice) return;
+        throw new RuleError('ALREADY_ANSWERED','Ответ уже принят');
+      }
+      this.miniInputs.set(id,{kind:game.kind,choice:input.choice});
+    } else if (game.kind === 'timeline' && input?.kind === game.kind &&
+      typeof input.confirmed === 'boolean' && Array.isArray(input.order) &&
+      input.order.length === game.cards.length && game.cards.every(c=>input.order.includes(c.id))) {
+      if (previous?.kind === 'timeline' && previous.confirmed) {
+        if (input.confirmed && previous.order.every((v,i)=>v===input.order[i])) return;
+        throw new RuleError('ALREADY_ANSWERED','Порядок уже подтверждён');
+      }
+      this.miniInputs.set(id,{kind:game.kind,order:[...input.order],confirmed:input.confirmed});
+    } else {
+      throw new RuleError('BAD_REQUEST','Некорректный ответ мини-игры');
+    }
+    this.changed();
+  }
+
+  private playMini(at: number) {
+    this.miniInputs.clear();
+    this.transition('MINI_PLAY', at + (this.mini!.kind==='timeline' ? CONFIG.timelineMs : CONFIG.statementMs));
+  }
+
+  private revealMini(at: number) {
+    const game = this.mini!;
+    for (const [id,input] of this.miniInputs) {
+      let units = 0;
+      if (game.kind==='trueFalse' && input.kind==='trueFalse')
+        units = Number(input.choice === game.items[game.index].truth);
+      if (game.kind==='timeline' && input.kind==='timeline')
+        units = correctPairs(input.order,game.events.map(e=>e.id));
+      const points = units * CONFIG.miniPoints;
+      this.miniPoints.set(id,this.miniPoints.get(id)! + points);
+      this.player(id).score += points;
+    }
+    this.transition('MINI_REVEAL',at + (game.kind==='timeline' ? CONFIG.timelineRevealMs : CONFIG.statementRevealMs));
+  }
+
   private startFinal(at:number) {
     this.final = true;
     this.questionNumber = 0;
@@ -311,9 +402,22 @@ export class Room {
           break;
         case 'ROUND_RESULT':
           if (this.roundNumber === CONFIG.roundsPerParty) this.startFinal(at);
-          else this.transition('INTERMISSION',at + CONFIG.intermissionMs);
+          else this.startMini(at);
           break;
-        case 'INTERMISSION': this.beginRound(at); break;
+        case 'INTERMISSION': this.playMini(at); break;
+        case 'MINI_PLAY': this.revealMini(at); break;
+        case 'MINI_REVEAL':
+          this.miniInputs.clear();
+          if (this.mini?.kind === 'trueFalse' && this.mini.index+1 < this.mini.items.length) {
+            this.mini.index++;
+            this.playMini(at);
+          } else this.transition('MINI_RESULT',at + CONFIG.miniResultsMs);
+          break;
+        case 'MINI_RESULT':
+          this.mini = null;
+          this.miniPoints.clear();
+          this.beginRound(at);
+          break;
         case 'WINNER': this.finishParty(now); break;
         case 'LOBBY': return;
       }

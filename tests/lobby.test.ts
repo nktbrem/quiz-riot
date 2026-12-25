@@ -1,3 +1,5 @@
+import { timelines, statements, correctPairs } from '../src/server/miniGames';
+import { moveCard, swipeChoice } from '../src/client/MiniGame';
 import { categoryFrame } from '../src/client/categoryResult';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -336,7 +338,7 @@ test('answer timeout, stale commands and active players',()=>{
   assert.equal(g.room().phase,'CHOICE_REVEAL');
 });
 
-test('eight phones play nine questions, two breaks, a race and a second party in the same room',()=>{
+test('eight phones play nine questions, two mini-games, a race and a second party in the same room',()=>{
   const g=game(8);
   const ids=new Set<string>(),used=new Set<string>();
   for(let round=1;round<=3;round++){
@@ -359,7 +361,7 @@ test('eight phones play nine questions, two breaks, a race and a second party in
       g.next();g.next();g.next();
     }
     assert.equal(g.room().phase,'ROUND_RESULT');
-    if(round<3){assert.equal(g.next().phase,'INTERMISSION');g.next();}
+    if(round<3){assert.equal(g.next().phase,'INTERMISSION');g.until('CATEGORY_VOTE');}
   }
   assert.equal(ids.size,9);
   const start=g.next(),id=g.a.state().self!.playerId;
@@ -424,7 +426,7 @@ test('TV and phone render every phase, with input only on the phone',()=>{
   function screen(mobile:boolean){
     const self=mobile?g.a.state().self:null;
     return renderToStaticMarkup(createElement(GameScreen,{mobile,c:{
-      room:g.room(),status:'online',playerId:self?.playerId??null,answer:self?.answer??null,
+      room:g.room(),miniInput:self?.miniInput??null,status:'online',playerId:self?.playerId??null,answer:self?.answer??null,
       vote:self?.vote??null,act:async()=>{throw Error('unexpected input')},reportError:()=>{}
     }}));
   }
@@ -442,7 +444,7 @@ test('TV and phone render every phase, with input only on the phone',()=>{
   const seen=new Set<string>();
   while(g.room().phase!=='LOBBY'){
     const {phase,final}=g.room();
-    const key=phase+final;
+    const key=phase+final+g.room().mini?.kind;
     if(!seen.has(key)){
       seen.add(key);
       const tv=screen(false),phone=screen(true);
@@ -472,4 +474,135 @@ test('reconnect preserves a vote and the race position without double scoring',(
   const back=resume('again').state();
   assert.equal(back.room.tiers[back.self!.playerId],2);
   assert.equal(g.next().tiers[back.self!.playerId],2);
+});
+
+test('both mini-games score once and influence final starting tiers',()=>{
+  const g=game(3);
+  const games=new Set<string>(), prompts=new Set<string>();
+  const a=g.a.state().self!.playerId, b=g.b.state().self!.playerId;
+  let total=0;
+  for(let i=0;i<2;i++){
+    const intro=g.until('INTERMISSION').mini!;
+    games.add(intro.kind);
+    const before=total;
+    g.next();
+    while(g.room().phase==='MINI_PLAY'){
+      const {mini,phaseId,deadline,serverTime}=g.room();
+      assert.ok(mini);
+      assert.equal(g.a.state().self!.miniInput,null);
+      if(mini.kind==='trueFalse'){
+        assert.equal(deadline!-serverTime,5000);
+        assert.equal(mini.solution,null);
+        assert.ok(!prompts.has(mini.text));
+        prompts.add(mini.text);
+        const truth=statements.find(item=>item.text===mini.text)!.truth;
+        const cmd={type:'mini',phaseId,input:{kind:'trueFalse',choice:truth}} as const;
+        g.advance(4999);
+        assert.ok(g.a.send(cmd).ok);
+        assert.ok(g.a.send(cmd).ok);
+        assert.equal(g.a.send({...cmd,input:{kind:'trueFalse',choice:!truth}}).error?.code,'ALREADY_ANSWERED');
+        assert.equal(g.b.state().self!.miniInput,null);
+        assert.equal(g.room().players.find(p=>p.id===a)!.score,total);
+        assert.equal(g.room().mini!.ready,1);
+        g.advance(1);
+        const reveal=g.room().mini;
+        assert.ok(reveal?.kind==='trueFalse'&&reveal.solution?.truth===truth);
+        assert.equal(g.b.send(cmd).error?.code,'INVALID_PHASE');
+        total+=25;
+      } else {
+        assert.equal(deadline!-serverTime,20000);
+        assert.ok(mini.cards.every(c=>!('year' in c)));
+        const events=timelines.find(set=>set.some(e=>e.id===mini.cards[0].id))!;
+        const order=events.map(e=>e.id);
+        const cmd={type:'mini',phaseId,input:{kind:'timeline',order,confirmed:true}} as const;
+        assert.ok(g.a.send(cmd).ok);
+        assert.ok(g.a.send(cmd).ok);
+        assert.equal(g.a.send({...cmd,input:{...cmd.input,confirmed:false}}).error?.code,'ALREADY_ANSWERED');
+        assert.equal(g.b.state().self!.miniInput,null);
+        assert.equal(g.room().players.find(p=>p.id===a)!.score,total);
+        const reveal=g.next().mini;
+        assert.ok(reveal?.kind==='timeline');
+        assert.deepEqual(reveal.cards,events);
+        total+=150;
+      }
+      assert.equal(g.room().phase,'MINI_REVEAL');
+      assert.equal(g.room().players.find(p=>p.id===a)!.score,total);
+      assert.equal(g.room().mini!.points[a],total-before);
+      g.next();
+    }
+    assert.equal(g.room().phase,'MINI_RESULT');
+    assert.equal(g.room().mini!.points[b],0);
+    assert.equal(g.next().mini,null);
+    assert.equal(g.room().players.find(p=>p.id===a)!.score,total);
+  }
+  assert.equal(games.size,2);
+  assert.equal(prompts.size,8);
+  assert.equal(total,350);
+  assert.equal(g.until('FINAL_SETUP').tiers[a],4);
+  assert.equal(g.room().tiers[b],0);
+});
+
+function miniSession(kind:'timeline'|'trueFalse') {
+  const g=game();
+  if (g.until('INTERMISSION').mini?.kind!==kind) {
+    g.until('CATEGORY_VOTE');
+    g.until('INTERMISSION');
+  }
+  g.next();
+  assert.equal(g.room().mini!.kind,kind);
+  return g;
+}
+
+test('timeline restores private drafts and scores the last valid order at timeout',()=>{
+  const g=miniSession('timeline');
+  const {mini,phaseId}=g.room();
+  assert.ok(mini?.kind==='timeline');
+  const order=timelines.find(set=>set.some(e=>e.id===mini.cards[0].id))!.map(e=>e.id);
+  const input={kind:'timeline',order:moveCard(order,0,1),confirmed:false} as const;
+  const cmd={type:'mini',phaseId,input} as const;
+  assert.ok(g.a.send({...cmd,input:{...input,order:[...order].reverse()}}).ok);
+  assert.ok(g.a.send(cmd).ok);
+  for(const bad of [order.slice(1),order.map(()=>order[0]),[...order.slice(1),'unknown']]){
+    assert.equal(g.a.send({...cmd,input:{...input,order:bad}}).error?.code,'BAD_REQUEST');
+  }
+  assert.equal(g.b.state().self!.miniInput,null);
+  g.a.disconnect();
+  const back=g.connect('draft');
+  back.send({type:'resume',session:{role:'player',code:g.code,token:token(1)}});
+  assert.deepEqual(back.state().self!.miniInput,input);
+  assert.equal(g.next().players[0].score,125);
+  assert.equal(back.send(cmd).error?.code,'INVALID_PHASE');
+  assert.equal(g.next().players[0].score,125);
+  assert.equal(back.state().self!.miniInput,null);
+});
+
+test('false choice survives reconnect and is cleared for the next statement',()=>{
+  const g=miniSession('trueFalse');
+  const input={kind:'trueFalse',choice:false} as const;
+  const cmd={type:'mini',phaseId:g.room().phaseId,input} as const;
+  assert.equal(g.display.send(cmd).error?.code,'UNAUTHORIZED');
+  assert.ok(g.a.send(cmd).ok);
+  g.a.disconnect();
+  const back=g.connect('choice');
+  back.send({type:'resume',session:{role:'player',code:g.code,token:token(1)}});
+  assert.deepEqual(back.state().self!.miniInput,input);
+  g.next();g.next();
+  assert.equal(back.state().self!.miniInput,null);
+  assert.equal(back.send(cmd).error?.code,'INVALID_PHASE');
+});
+
+test('mini-game gestures and content have unambiguous outcomes',()=>{
+  assert.equal(swipeChoice(-60,10),false);
+  assert.equal(swipeChoice(60,10),true);
+  assert.equal(swipeChoice(40,0),null);
+  assert.equal(swipeChoice(70,80),null);
+  assert.equal(new Set(statements.map(s=>s.text)).size,statements.length);
+  for(const set of timelines){
+    assert.equal(new Set(set.map(c=>c.id)).size,4);
+    assert.ok(set.every((event,i)=>!i||set[i-1].year<event.year));
+    const order=set.map(c=>c.id);
+    assert.equal(correctPairs(order,order),6);
+    assert.equal(correctPairs(moveCard(order,3,0),order),3);
+    assert.equal(correctPairs([...order].reverse(),order),0);
+  }
 });

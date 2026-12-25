@@ -95,6 +95,7 @@ export class LobbyService {
             else if (msg.type === 'hold.complete') affected.completeHold(pid,msg.holdId,msg.phaseId,this.now());
             else affected.cancelHold(pid,msg.holdId);
             break;
+          case 'mini': affected.submitMini(pid,msg.input,msg.phaseId,this.now()); break;
           case 'vote':
             affected.vote(pid,msg.category,msg.phaseId,this.now()); break;
           case 'answer':
@@ -147,7 +148,7 @@ export class LobbyService {
     for (const conn of this.connections.values()) {
       const binding = conn.binding;
       if (binding?.session.code !== room.code) continue;
-      conn.send({type:'state',room:publicView,self:binding.playerId ? {playerId:binding.playerId, answer:room.privateAnswer(binding.playerId), vote:room.privateVote(binding.playerId)} : null});
+      conn.send({type:'state',room:publicView,self:binding.playerId ? {miniInput:room.privateMini(binding.playerId), playerId:binding.playerId, answer:room.privateAnswer(binding.playerId), vote:room.privateVote(binding.playerId)} : null});
     }
   }
 }

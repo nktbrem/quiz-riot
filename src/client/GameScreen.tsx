@@ -1,3 +1,4 @@
+import { MiniGame } from './MiniGame';
 import { useT } from './i18n';
 import React, { useEffect, useRef, useState } from 'react';
 import { CHARACTERS, CONFIG, type CharacterId } from '../shared/config';
@@ -6,7 +7,7 @@ import type { useConnection } from './connection';
 import { categoryFrame } from './categoryResult';
 
 type Connection = Pick<ReturnType<typeof useConnection>,
-  'room' | 'playerId' | 'vote' | 'answer' | 'status' | 'act' | 'reportError'>;
+  'room' | 'miniInput' | 'playerId' | 'vote' | 'answer' | 'status' | 'act' | 'reportError'>;
 
 function character(cid:CharacterId|null) { return CHARACTERS.find(c=>c.id===cid); }
 export function Avatar({cid}:{cid:CharacterId|null}) {
@@ -127,6 +128,7 @@ export function GameScreen({c,mobile=false}:{c:Connection;mobile?:boolean}) {
   const r=c.room!, q=r.question;
   const [busy,setBusy]=useState(false);
   const phase=r.phase;
+  if(r.mini) return <MiniGame key={r.phaseId} room={r} game={r.mini} c={c} mobile={mobile} timer={<Countdown room={r}/>}/>;
   if(phase==='CATEGORY_VOTE') return <CategoryScreen key={r.phaseId} c={c} mobile={mobile}/>;
   if(phase==='CATEGORY_RESULT') return <CategoryResult key={r.phaseId} room={r}/>;
   const self=r.players.find(p=>p.id===c.playerId);
@@ -144,8 +146,6 @@ export function GameScreen({c,mobile=false}:{c:Connection;mobile?:boolean}) {
       {r.final?t('race.title'):<><RoundLabel room={r}/>{q?t(`category.${q.category}`):'Quiz Riot'}</>}
       {q&&<> · {r.final?t('question.final',{number:r.questionNumber}):t('question.number',{number:r.questionNumber,total:CONFIG.questionsPerRound})}</>}
     </strong><span className="question-timer"><Countdown room={r}/></span></div>
-    {phase==='INTERMISSION'&&<><h2>{t('break.title', {game:t(r.roundNumber===1?'game.trueFalse':'game.timeline')})}</h2>
-      <p>{t('break.next', {round:r.roundNumber+1})}</p></>}
     {phase==='ROUND_RESULT'&&<h2>{t(r.roundNumber===r.totalRounds?'round.toFinal':'round.toBreak')}</h2>}
     {phase==='FINAL_SETUP'&&<><h2>{t('race.start')}</h2><p>{t('race.rules', {start:CONFIG.maxStartTier, finish:CONFIG.finishTier})}</p></>}
     {winner&&<><h2 className="victory">{t('race.winner', {name:winner.name})}</h2>
