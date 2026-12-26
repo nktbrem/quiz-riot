@@ -2,7 +2,7 @@ import { statements, timelines, correctPairs } from './miniGames';
 import { categories, MAIN, FINALS } from './questions';
 import { randomInt, randomUUID } from 'node:crypto';
 import { CHARACTERS, CONFIG, type CharacterId } from '../shared/config';
-import type { CategoryId, ErrorCode, MiniInput, MiniView, Phase, PlayerView, RoomView } from '../shared/protocol';
+import type { CategoryId, HostAction, TestStage, ErrorCode, MiniInput, MiniView, Phase, PlayerView, RoomView } from '../shared/protocol';
 
 export class RuleError extends Error {
   constructor(public code: ErrorCode, message: string) { super(message); }
@@ -25,6 +25,7 @@ export class Room {
   version = 1;
   partyNumber = 0;
   private roundNumber = 0;
+  private testStage: TestStage | null = null;
   deadline: number | null = null;
   displayConnection: string | null = null;
   private miniQueue: MiniView['kind'][] = [];
@@ -67,13 +68,13 @@ export class Room {
     const revealed = this.phase === 'ANSWER_REVEAL' || this.phase === 'SCORE';
     const q = this.question;
     return {
-      mini: this.miniSnapshot(),
+      testStage: this.testStage, mini: this.miniSnapshot(),
       code: this.code, phase: this.phase, phaseId: this.phaseId, version: this.version,
       questionNumber: this.questionNumber, final: this.final,
       tiers: Object.fromEntries(this.tiers), votes: Object.fromEntries(this.votes),
       winnerId: this.phase === 'WINNER' ? this.winnerId : null,
       stalled: this.stalled >= CONFIG.stalledLimit,
-      roundNumber: this.roundNumber, totalRounds: CONFIG.roundsPerParty,
+      roundNumber: this.roundNumber, totalRounds: this.testStage ? 1 : CONFIG.roundsPerParty,
       partyNumber: this.partyNumber, deadline: this.deadline, serverTime: now,
       players: [...this.players.values()].map(({id, name, characterId, connected, score}) => ({id, name, characterId, connected, score, answered: this.answers.has(id)})),
       categories: this.offered.map(id => ({ id, votes: this.countVotes(id) })),
@@ -167,13 +168,49 @@ export class Room {
     this.beginRound(now);
   }
 
+  hostAction(action: HostAction, phaseId: number, now: number) {
+    this.tick(now);
+    if (this.phaseId !== phaseId)
+      throw new RuleError('INVALID_PHASE','Этап уже сменился. Повторите действие');
+    if (action === 'stop') {
+      if (this.phase === 'LOBBY') throw new RuleError('INVALID_PHASE','Игра уже остановлена');
+      return this.finishParty(now,true);
+    }
+    if (action !== 'round' && action !== 'vote' && action !== 'final' &&
+        action !== 'timeline' && action !== 'trueFalse')
+      throw new RuleError('BAD_REQUEST','Неизвестный этап');
+    if (![...this.players.values()].some(p=>p.connected))
+      throw new RuleError('NOT_READY','Подключите хотя бы один телефон');
+
+    this.resetGame(now,true);
+    this.testStage = action;
+    const available = CHARACTERS.filter(c=>![...this.players.values()].some(p=>p.characterId===c.id));
+    for (const p of this.players.values()) {
+      if (p.connected && !p.characterId) p.characterId = available.shift()!.id;
+    }
+    if (action === 'vote') return this.beginRound(now);
+    this.roundNumber = 1;
+    if (action === 'final') return this.startFinal(now);
+    if (action === 'round') {
+      const pool = this.availableCategories();
+      this.prepareQuestions(pool[randomInt(pool.length)]);
+      return this.beginQuestion(now);
+    }
+    this.miniQueue = [action];
+    this.startMini(now);
+  }
+
+  private availableCategories() {
+    return categories.filter(name => !this.used.has(name) &&
+      MAIN.filter(q => q.category === name).length >= CONFIG.questionsPerRound);
+  }
+
   private beginRound(now: number) {
     this.roundNumber++;
     this.questionNumber = 0;
     this.votes.clear();
     this.votedCategory = null;
-    this.offered = shuffle(categories.filter(name => !this.used.has(name) &&
-      MAIN.filter(q => q.category === name).length >= CONFIG.questionsPerRound)).slice(0,3);
+    this.offered = shuffle(this.availableCategories()).slice(0,3);
     this.transition('CATEGORY_VOTE', now + CONFIG.categoryVoteMs);
   }
   privateVote(id: string) { return this.votes.get(id) ?? null; }
@@ -186,11 +223,15 @@ export class Room {
   private finishVote(at: number) {
     const max = Math.max(...this.offered.map(name => this.countVotes(name)));
     const leaders = this.offered.filter(name => this.countVotes(name) === max);
-    this.votedCategory = leaders[randomInt(leaders.length)];
-    this.used.add(this.votedCategory);
-    this.deck = shuffle(MAIN.filter(q => q.category === this.votedCategory));
+    this.prepareQuestions(leaders[randomInt(leaders.length)]);
     const drawMs = leaders.length > 1 ? CONFIG.categoryDrawMs : 0;
     this.transition('CATEGORY_RESULT', at + drawMs + CONFIG.categoryResultMs);
+  }
+
+  private prepareQuestions(category: CategoryId) {
+    this.votedCategory = category;
+    this.used.add(category);
+    this.deck = shuffle(MAIN.filter(q => q.category === category));
   }
 
   private beginQuestion(at: number) {
@@ -356,7 +397,17 @@ export class Room {
     }
   }
 
-  private finishParty(now:number) {
+  private resetGame(now:number, keepCharacters:boolean) {
+    this.testStage = null;
+    this.miniQueue = [];
+    this.mini = null;
+    this.miniInputs.clear();
+    this.miniPoints.clear();
+    this.votes.clear();
+    this.votedCategory = null;
+    this.offered = [];
+    this.answers.clear();
+    this.question = null;
     this.roundNumber = this.questionNumber = this.stalled = 0;
     this.final = false;
     this.winnerId = null;
@@ -365,9 +416,13 @@ export class Room {
     this.deck = [];
     for (const p of this.players.values()) {
       p.score = 0;
-      p.characterId = null;
+      if (!keepCharacters) p.characterId = null;
       if (!p.connected) p.disconnectedAt = now;
     }
+  }
+
+  private finishParty(now:number, keepCharacters = this.testStage !== null) {
+    this.resetGame(now,keepCharacters);
     this.transition('LOBBY',null);
   }
 
@@ -401,7 +456,8 @@ export class Room {
           }
           break;
         case 'ROUND_RESULT':
-          if (this.roundNumber === CONFIG.roundsPerParty) this.startFinal(at);
+          if (this.testStage) this.finishParty(now);
+          else if (this.roundNumber === CONFIG.roundsPerParty) this.startFinal(at);
           else this.startMini(at);
           break;
         case 'INTERMISSION': this.playMini(at); break;
@@ -414,6 +470,7 @@ export class Room {
           } else this.transition('MINI_RESULT',at + CONFIG.miniResultsMs);
           break;
         case 'MINI_RESULT':
+          if (this.testStage) { this.finishParty(now); break; }
           this.mini = null;
           this.miniPoints.clear();
           this.beginRound(at);

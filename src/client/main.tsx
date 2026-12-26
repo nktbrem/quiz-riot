@@ -1,3 +1,5 @@
+import { HostControls } from './HostControls';
+import { Fullscreen } from './Fullscreen';
 import { LanguageProvider, LanguageSelector, useT } from './i18n';
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -52,7 +54,7 @@ function TV() {
   const base=origin||location.origin;
   const joinUrl=base+'/play?code='+r.code;
   return <main className="tv">
-    <header className="tv-header"><div><h1>Quiz Riot</h1>{r.phase==='LOBBY'&&<LanguageSelector/>}<span>{t('room.tv', {code:r.code, count:r.players.length, max:CONFIG.maxPlayers})}</span></div><ConnectionNotice c={c}/></header>
+    <header className="tv-header"><div><h1>Quiz Riot</h1>{r.phase==='LOBBY'&&<LanguageSelector/>}<span>{t('room.tv', {code:r.code, count:r.players.length, max:CONFIG.maxPlayers})}</span></div><ConnectionNotice c={c}/><HostControls room={r} c={c}/></header>
     {r.phase==='LOBBY' ? <div className="tv-layout">
       <section className="join-panel panel"><h2>{t('tv.connect')}</h2><QR url={joinUrl}/><p>{t('tv.scan')}</p><div className="room-code">{r.code}</div><div className="join-url">{joinUrl}</div>
       {info&&!info.lanAvailable&&<p className="error">{t('room.noIP')}</p>}
@@ -128,9 +130,20 @@ function Mobile() {
     catch(e){c.reportError((e as Error).message);}finally{setBusy(false);}
   }
   const self=r?.players.find(p=>p.id===c.playerId);
-  return <main className="mobile"><header className="mobile-header"><h1>Quiz Riot</h1>{(!r||r.phase==='LOBBY')&&<LanguageSelector/>}<ConnectionNotice c={c}/></header>
+  const lobby=!r||r.phase==='LOBBY';
+  const question=r?.question && r.phase!=='SCORE';
+  return <main className={question?'mobile mobile-question':'mobile'}>
+    <header className="mobile-header">
+      <h1>Quiz Riot</h1>
+      {lobby&&<LanguageSelector/>}
+      <ConnectionNotice c={c}/>
+      <Fullscreen lobby={lobby}/>
+    </header>
     {!r||!self ? <form className="panel mobile-form" onSubmit={join}>
       <h2>{t('join.title')}</h2>
+      {/iPhone/i.test(navigator.userAgent)&&!(navigator as Navigator & {standalone?:boolean}).standalone&&
+        !window.matchMedia('(display-mode: standalone)').matches&&
+        <aside className="iphone-tip"><strong>{t('iphone.title')}</strong><p>{t('iphone.tip')}</p></aside>}
       <label>{t('join.code')}<input value={code} onChange={e=>setCode(e.target.value.toUpperCase().replace(/[^A-Z2-9]/g,''))} required maxLength={4} minLength={4} placeholder="ABCD" autoCapitalize="characters" autoComplete="off"/></label>
       <label>{t('join.name')}<input value={name} onChange={e=>setName(e.target.value)} required maxLength={20} autoComplete="nickname" placeholder={t('join.example')}/></label>
       <button className="primary" disabled={busy||c.status!=='online'||!!c.session||!name.trim()||code.length!==4}>{t('join.submit')}</button>

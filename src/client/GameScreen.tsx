@@ -141,12 +141,12 @@ export function GameScreen({c,mobile=false}:{c:Connection;mobile?:boolean}) {
     setBusy(true);
     try{await c.act(cmd);}catch(e){c.reportError((e as Error).message);}finally{setBusy(false);}
   }
-  return <section className="panel question-screen">
+  return <section className="panel question-screen" data-phase={phase}>
     <div className="question-top"><strong>
       {r.final?t('race.title'):<><RoundLabel room={r}/>{q?t(`category.${q.category}`):'Quiz Riot'}</>}
       {q&&<> · {r.final?t('question.final',{number:r.questionNumber}):t('question.number',{number:r.questionNumber,total:CONFIG.questionsPerRound})}</>}
     </strong><span className="question-timer"><Countdown room={r}/></span></div>
-    {phase==='ROUND_RESULT'&&<h2>{t(r.roundNumber===r.totalRounds?'round.toFinal':'round.toBreak')}</h2>}
+    {phase==='ROUND_RESULT'&&<h2>{t(r.testStage?'host.result':r.roundNumber===r.totalRounds?'round.toFinal':'round.toBreak')}</h2>}
     {phase==='FINAL_SETUP'&&<><h2>{t('race.start')}</h2><p>{t('race.rules', {start:CONFIG.maxStartTier, finish:CONFIG.finishTier})}</p></>}
     {winner&&<><h2 className="victory">{t('race.winner', {name:winner.name})}</h2>
       <p>{r.stalled?t('race.stalled'):t('race.done')} {t('race.return')}</p></>}
@@ -156,7 +156,7 @@ export function GameScreen({c,mobile=false}:{c:Connection;mobile?:boolean}) {
     </div>}
     {r.final&&q&&!ranking&&<p className="race-progress">{t(self?'race.mine':'race.leader',{
       tier:self?r.tiers[self.id]:Math.max(...Object.values(r.tiers)), finish:CONFIG.finishTier
-    })} · {t('race.bonus')}</p>}
+    })}<span className="race-bonus"> · {t('race.bonus')}</span></p>}
     {q&&!ranking&&<>
       <h2>{q.text}</h2>
       {phase==='QUESTION_READ'?<p>{t('question.read')}</p>:
@@ -164,7 +164,7 @@ export function GameScreen({c,mobile=false}:{c:Connection;mobile?:boolean}) {
           const selected=mobile&&c.answer===i;
           const correct=revealed&&q.correctOption===i;
           const style='answer-option'+(correct?' correct':'')+(selected?' chosen':'');
-          const content=<><b>{String.fromCharCode(65+i)}</b>{option}{correct?t('question.correct'):''}{selected?t('question.yours'):''}</>;
+          const content=<><b>{String.fromCharCode(65+i)}</b><span>{option}{correct?t('question.correct'):''}{selected&&<span className="your-answer">{t('question.yours')}</span>}</span></>;
           return mobile&&phase==='QUESTION_ANSWER'?<button key={i} className={style}
             disabled={busy||c.status!=='online'||self?.answered} aria-pressed={selected}
             onClick={()=>void act({type:'answer',phaseId:r.phaseId,questionId:q.id,option:i})}>{content}</button>:

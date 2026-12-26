@@ -617,3 +617,88 @@ test('timeline preview matches the dropped order for all four positions',()=>{
     });
   }
 });
+
+test('only the current TV can start tests; rejects stale, malformed and empty-room launches',()=>{
+  const s=setup();
+  const cmd={type:'host',phaseId:1,action:'final'} as const;
+  assert.equal(s.display.send(cmd).error?.code,'NOT_READY');
+  const {c}=s.join(1);
+  assert.equal(c.send(cmd).error?.code,'UNAUTHORIZED');
+  const tv=s.connect('second-tv');
+  tv.send({type:'resume',session:s.displaySession});
+  assert.equal(s.display.send(cmd).error?.code,'UNAUTHORIZED');
+  assert.equal(tv.send({...cmd,action:'unknown' as never}).error?.code,'BAD_REQUEST');
+  assert.ok(tv.send(cmd,'start-final').ok);
+  assert.ok(tv.send(cmd,'start-final').ok);
+  assert.equal(c.state().room.phase,'FINAL_SETUP');
+  assert.equal(c.state().room.phaseId,2);
+  assert.equal(tv.send(cmd).error?.code,'INVALID_PHASE');
+  assert.equal(tv.state().room.phase,'FINAL_SETUP');
+});
+
+test('one phone can test every stage independently and return to the same lobby',()=>{
+  const s=setup(),{c}=s.join(1);
+  const room=()=>s.display.state().room;
+  const id=room().players[0].id;
+  for (const action of ['round','vote','timeline','trueFalse','final'] as const){
+    assert.ok(s.display.send({type:'host',action,phaseId:room().phaseId}).ok);
+    assert.equal(room().testStage,action);
+    assert.equal(room().phase,action==='round'?'QUESTION_READ':action==='vote'?'CATEGORY_VOTE':
+      action==='final'?'FINAL_SETUP':'INTERMISSION');
+    if(action==='trueFalse'||action==='timeline')assert.equal(room().mini?.kind,action);
+    const character=room().players[0].characterId;
+    assert.ok(character);
+    let questions=0;
+    for(let i=0;i<150&&room().phase!=='LOBBY';i++){
+      const r=room();
+      if(r.phase==='QUESTION_READ')questions++;
+      if(action==='round'||action==='vote')assert.ok(!r.final&&!r.mini);
+      else if(action==='final')assert.ok(r.final);
+      else assert.equal(r.mini?.kind,action);
+      s.advance(r.deadline!-r.serverTime);
+    }
+    assert.equal(room().phase,'LOBBY');
+    assert.equal(room().testStage,null);
+    assert.equal(room().deadline,null);
+    if(action==='round'||action==='vote')assert.equal(questions,3);
+    assert.equal(room().players[0].characterId,character);
+    assert.equal(c.state().self!.playerId,id);
+    assert.equal(room().code,s.code);
+    assert.equal(room().canStart,false);
+  }
+});
+
+test('host stop clears live answers, scores, votes and timers; rapid switches clear private drafts and tiers',()=>{
+  const g=game();
+  const host=(action:Extract<ClientCommand,{type:'host'}>['action'])=>{
+    assert.ok(g.display.send({type:'host',phaseId:g.room().phaseId,action}).ok);
+  };
+  g.vote(g.a,0);g.vote(g.b,0);
+  g.until('QUESTION_ANSWER');
+  g.answer(g.a);g.answer(g.b);
+  g.next();
+  assert.ok(g.room().players[0].score>0);
+  assert.equal(g.a.send({type:'host',phaseId:g.room().phaseId,action:'stop'}).error?.code,'UNAUTHORIZED');
+  host('stop');
+  g.advance(100000);
+  assert.equal(g.room().phase,'LOBBY');
+  assert.equal(g.room().question,null);
+  assert.equal(g.room().voteCount,0);
+  assert.equal(g.a.state().self!.vote,null);
+  assert.equal(g.a.state().self!.answer,null);
+  assert.ok(g.room().players.every(p=>!p.answered&&!p.score&&p.characterId));
+  assert.ok(g.room().canStart);
+  host('trueFalse');
+  const play=g.until('MINI_PLAY');
+  assert.ok(g.a.send({type:'mini',phaseId:play.phaseId,input:{kind:'trueFalse',choice:true}}).ok);
+  host('final');
+  assert.equal(g.room().mini,null);
+  assert.equal(g.a.state().self!.miniInput,null);
+  assert.equal(Object.keys(g.room().tiers).length,2);
+  host('round');
+  assert.deepEqual(g.room().tiers,{});
+  assert.equal(g.room().final,false);
+  assert.equal(g.room().questionNumber,1);
+  host('stop');
+  assert.equal(g.room().phase,'LOBBY');
+});

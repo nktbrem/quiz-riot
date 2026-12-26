@@ -20,10 +20,10 @@ export const statements = [
 
 export const timelines = [
   [
-    {id:'sputnik', text:'Запуск первого искусственного спутника Земли', year:1957},
-    {id:'gagarin', text:'Полёт Юрия Гагарина', year:1961},
     {id:'apollo', text:'Первая высадка людей на Луну', year:1969},
     {id:'hubble', text:'Запуск телескопа «Хаббл»', year:1990},
+    {id:'curiosity', text:'Посадка марсохода «Кьюриосити» на Марс', year:2012},
+    {id:'webb', text:'Запуск телескопа «Джеймс Уэбб»', year:2021},
   ], [
     {id:'paris', text:'Открытие Эйфелевой башни', year:1889},
     {id:'titanic', text:'Гибель «Титаника»', year:1912},
@@ -36,7 +36,7 @@ export const timelines = [
     {id:'ice', text:'Выход мультфильма «Холодное сердце»', year:2013},
   ], [
     {id:'rome', text:'Олимпийские игры в Риме', year:1960},
-    {id:'moscow', text:'Олимпийские игры в Москве', year:1980},
+    {id:'barcelona', text:'Олимпийские игры в Барселоне', year:1992},
     {id:'sydney', text:'Олимпийские игры в Сиднее', year:2000},
     {id:'rio', text:'Олимпийские игры в Рио-де-Жанейро', year:2016},
   ],

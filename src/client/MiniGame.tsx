@@ -215,7 +215,7 @@ export function MiniGame({c,room,game,mobile,timer}:Props) {
       <ol className="score-list">{[...room.players].sort((a,b)=>b.score-a.score).map(p=>
         <li key={p.id}><div>{p.id===c.playerId?t('player.self',{name:p.name}):p.name}
           <small>{t('mini.gain',{points:game.points[p.id]})}</small></div><b>{p.score}</b></li>)}</ol>
-      <p>{t('mini.next',{round:room.roundNumber+1})}</p>
+      <p>{room.testStage?t('host.result'):t('mini.next',{round:room.roundNumber+1})}</p>
     </>:<>
       {game.kind==='trueFalse'?<Statement {...controls} game={game}/>:
         <Timeline {...controls} game={game} reveal={room.phase==='MINI_REVEAL'} points={points}/>}

@@ -31,6 +31,21 @@ PORT=8080 PUBLIC_ORIGIN=http://192.168.1.153:8080 npm run dev
 
 В примере подставьте актуальный адрес ноутбука.
 
+## Тестирование с одного телефона
+
+1. Создайте комнату на TV и войдите в неё на телефоне. Достаточно ввести имя. Если персонаж ещё не выбран, сервер назначит свободного.
+2. На TV раскройте **Тестирование**. Можно начать три вопроса случайной темы сразу, провести раунд с голосованием, запустить финальную гонку, «Верю / не верю» или «Хронологию».
+3. Тест запускается без удержания «Старт». Каждый запуск сбрасывает очки, поэтому в отдельном финале все стартуют с нулевого яруса. После результата игра сама вернётся в лобби.
+4. Во время теста можно переключиться на другой этап или нажать **Остановить игру**. Остановка завершает текущий запуск и очищает очки, ответы и таймеры. Код комнаты, участники и персонажи сохраняются.
+
+Команды доступны только активному TV комнаты. Прерывание обычной партии требует подтверждения. Для обычного старта по-прежнему нужны два игрока.
+
+## Экран телефона
+
+Поверните телефон горизонтально, чтобы получить четыре кнопки ответов в сетке 2×2. В портретной ориентации ответы идут друг под другом. Поворот не меняет сессию, выбор или серверный таймер. В мини-играх горизонтальная раскладка оставляет карточки справа, а кнопки и таймер слева.
+
+В поддерживаемых браузерах в лобби есть кнопка «На весь экран». Во время партии используйте значок с четырьмя углами. Повторное нажатие возвращает обычную вкладку. Если браузер не разрешает полноэкранный режим, игра продолжает работать в доступной области окна. На iPhone можно заранее [добавить страницу входа на домашний экран](https://support.apple.com/guide/iphone/open-as-web-app-iphea86e5236/27/ios/27) и открыть её как веб-приложение до подключения к комнате.
+
 ## Правила партии
 
 Основа — [GDD](GDD.md) и [этап 26 декабря](Roadmap.md). В лобби сохранён ранее проверенный старт двумя игроками. Power Cards запланированы на следующий этап.
@@ -61,7 +76,7 @@ PORT=8080 PUBLIC_ORIGIN=http://192.168.1.153:8080 npm run dev
 <details>
 <summary>Источники дат для «Хронологии»</summary>
 
-- Космос — [Спутник](https://www.nasa.gov/history/dawn-of-the-space-age/), [Гагарин](https://science.nasa.gov/resource/yuri-gagarin-first-human-in-space/), [Аполлон-11](https://www.nasa.gov/mission/apollo-11/), [Хаббл](https://science.nasa.gov/mission/hubble/overview/hubble-timeline/hubble-history-timeline-full-text/).
+- Космос — [Аполлон-11](https://www.nasa.gov/mission/apollo-11/), [Хаббл](https://science.nasa.gov/mission/hubble/overview/hubble-timeline/hubble-history-timeline-full-text/), [Кьюриосити](https://www.jpl.nasa.gov/missions/mars-science-laboratory-curiosity-rover-msl/), [Джеймс Уэбб](https://science.nasa.gov/mission/webb/launch/).
 - История — [Эйфелева башня](https://www.toureiffel.paris/en/news/130-years/1889-2019-130-years-amazement), [Титаник](https://www.noaa.gov/rms-titanic), [Эверест](https://www.rgs.org/media/ab1ohgbs/mountainsvolcanoesandearthquakeslesson1mounteverestfactsheetforteachers.pdf#page=1), [Берлинская стена](https://www.berlin.de/en/history/8482274-8619314-opening-and-fall-of-the-berlin-wall.en.html).
 - Кино — [Один дома](https://family.20thcenturystudios.com/movies/home-alone), [История игрушек](https://www.pixar.com/our-story), [Шрек](https://www.dreamworks.com/movies/shrek), [Холодное сердце](https://movies.disney.com/frozen/).
 - Спорт — [Летние Олимпийские игры](https://stillmed.olympics.com/media/Documents/Olympic-Games/Olympic-legacy/Executive-summary-venues-post-games-use.pdf?displayAsWebView=true%2Ctrue#page=3).

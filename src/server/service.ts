@@ -76,6 +76,13 @@ export class LobbyService {
           }
           ack.session = s;
         }
+      } else if (msg.type === 'host') {
+        const session = conn.binding?.session;
+        if (session?.role !== 'display') throw new RuleError('UNAUTHORIZED','Только для хоста');
+        affected = this.getRoom(session.code);
+        if (affected.displayConnection !== id || session.token !== affected.displayToken)
+          throw new RuleError('UNAUTHORIZED','Сессия хоста недействительна');
+        affected.hostAction(msg.action,msg.phaseId,this.now());
       } else {
         const binding = conn.binding;
         if (!binding?.playerId) throw new RuleError('UNAUTHORIZED','Действие доступно только игроку');

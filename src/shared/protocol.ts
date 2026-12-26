@@ -23,7 +23,11 @@ export type MiniView = {
   | { kind: 'timeline'; cards: {id: string; text: string; year?: number}[] }
 );
 
+export type TestStage = 'round' | 'vote' | 'final' | MiniView['kind'];
+export type HostAction = TestStage | 'stop';
+
 export interface RoomView {
+  testStage: TestStage | null;
   mini: MiniView | null;
   code: string;
   phase: Phase;
@@ -51,6 +55,7 @@ export interface RoomView {
 }
 export type Session = { role: 'display' | 'player'; code: string; token: string };
 export type ClientCommand =
+  | { type: 'host'; phaseId: number; action: HostAction }
   | { type: 'create'; token: string }
   | { type: 'resume'; session: Session }
   | { type: 'join'; code: string; name: string; token: string }
